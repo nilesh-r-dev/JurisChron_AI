@@ -5,23 +5,39 @@ from backend.cloud_schema import connect_database, migration_data, verify_schema
 
 VERSION = 2
 PATH = Path(__file__).with_name('cloud_auth_v2.sql')
-FUNCTIONS = ('public.jc_get_profile()', 'public.jc_save_profile(text,integer,text)')
+FUNCTIONS = ('jc_get_profile()', 'jc_save_profile(text,integer,text)')
+V3_PATH = Path(__file__).with_name('cloud_auth_v3.sql')
 
 
-def verify_auth_schema(cur, checksum):
+def verify_fn(cur, signature, definer):
+    cur.execute("""SELECT p.prosecdef, p.proconfig FROM pg_catalog.pg_proc p
+        WHERE p.oid=pg_catalog.to_regprocedure(%s)""", (signature,))
+    row = cur.fetchone()
+    if not row or row[0] != definer or not row[1] or not any(x in ('search_path=""', 'search_path=') for x in row[1]):
+        raise RuntimeError('Unsafe auth function configuration')
+    for role, allowed in [('anon',False),('authenticated',True),('service_role',False)]:
+        cur.execute("SELECT has_function_privilege(%s,%s,'EXECUTE')", (role,signature))
+        if cur.fetchone() != (allowed,):
+            raise RuntimeError('Unexpected auth function privilege')
+
+
+def verify_auth_schema(cur, checksum, hardened=True):
     cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=%s', (VERSION,))
     if cur.fetchone() != (checksum,):
         raise RuntimeError('Auth migration checksum mismatch')
-    for signature in FUNCTIONS:
-        cur.execute('''SELECT p.prosecdef, p.proconfig FROM pg_catalog.pg_proc p
-            WHERE p.oid=pg_catalog.to_regprocedure(%s)''', (signature,))
-        row = cur.fetchone()
-        if not row or not row[0] or not row[1] or not any(x in ('search_path=""', 'search_path=') for x in row[1]):
-            raise RuntimeError('Unsafe auth function configuration')
+    if hardened:
+        cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=3')
+        if cur.fetchone() != (migration_data_v3()[1],):
+            raise RuntimeError('Auth hardening migration checksum mismatch')
+    for name in FUNCTIONS:
+        verify_fn(cur, 'public.'+name, not hardened)
+        if hardened:
+            verify_fn(cur, 'jc_auth_internal.'+name, True)
+    if hardened:
         for role, allowed in [('anon',False),('authenticated',True),('service_role',False)]:
-            cur.execute('SELECT has_function_privilege(%s,%s,\'EXECUTE\')', (role,signature))
+            cur.execute("SELECT has_schema_privilege(%s,'jc_auth_internal','USAGE')", (role,))
             if cur.fetchone() != (allowed,):
-                raise RuntimeError('Unexpected auth function privilege')
+                raise RuntimeError('Unexpected private auth schema privilege')
     cur.execute("""SELECT permissive, roles, cmd FROM pg_catalog.pg_policies
       WHERE schemaname='storage' AND tablename='objects' AND policyname='jc_private_documents_closed'""")
     row = cur.fetchone()
@@ -42,8 +58,14 @@ def migration_data_v2():
     return sql,hashlib.sha256(sql.encode('utf-8')).hexdigest()
 
 
+def migration_data_v3():
+    sql=V3_PATH.read_text(encoding='utf-8')
+    return sql,hashlib.sha256(sql.encode('utf-8')).hexdigest()
+
+
 def migrate_auth():
     sql,checksum=migration_data_v2()
+    sql3,checksum3=migration_data_v3()
     _,v1_checksum=migration_data()
     with connect_database() as conn:
         with conn.cursor() as cur:
@@ -58,5 +80,13 @@ def migrate_auth():
                 cur.execute('INSERT INTO jc_cloud.schema_migrations(version,checksum) VALUES (%s,%s)',(VERSION,checksum))
             elif existing!=(checksum,):
                 raise RuntimeError('Existing auth migration checksum mismatch')
+            cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=3')
+            existing3=cur.fetchone()
+            if existing3 is None:
+                verify_auth_schema(cur,checksum,hardened=False)
+                cur.execute(sql3,prepare=False)
+                cur.execute('INSERT INTO jc_cloud.schema_migrations(version,checksum) VALUES (3,%s)',(checksum3,))
+            elif existing3!=(checksum3,):
+                raise RuntimeError('Existing hardened auth migration checksum mismatch')
             verify_auth_schema(cur,checksum)
-    print('PASS: auth profile functions verified; private storage access closed.',flush=True)
+    print('PASS: auth profile wrappers and active-session checks verified; private storage access closed.',flush=True)
