@@ -111,7 +111,7 @@ def readiness():
         {"database": "connected" if ok else "unavailable",
          "stage": "auth-foundation",
          "schema": "ready" if ok else "unavailable",
-         "schema_version": 2 if ok else None,
+         "schema_version": 3 if ok else None,
          "auth_configured": bool(auth_config()),
          "document_storage_ready": False,
          "application_ready": False},
