@@ -41,6 +41,37 @@ def ping_database():
             return cur.fetchone() == (1,)
 
 
+def failure_category(exc):
+    """Return only a fixed category, never a raw exception or credential."""
+    state = getattr(exc, "sqlstate", None)
+    message = str(exc).lower()
+    if isinstance(exc, KeyError) or isinstance(exc, ValueError):
+        return "configuration_missing_or_invalid"
+    if state in ("28P01", "28000") or any(token in message for token in (
+        "password authentication failed", "authentication failed",
+        "invalid password", "no password supplied", "password is required"
+    )):
+        return "authentication_failed"
+    if "tenant or user not found" in message or "tenant not found" in message:
+        return "pooler_user_not_found"
+    if any(token in message for token in (
+        "certificate", "sslrootcert", "ssl error", "tls error",
+        "sslmode", "ssl connection", "server does not support ssl"
+    )):
+        return "tls_verification_failed"
+    if "timeout" in message or "timed out" in message:
+        return "connection_timed_out"
+    if any(token in message for token in (
+        "could not translate host", "name or service not known",
+        "temporary failure in name resolution", "connection refused",
+        "network is unreachable", "no route to host"
+    )):
+        return "network_or_dns_failed"
+    if "too many" in message or "connection slots" in message:
+        return "connection_limit"
+    return "other_database_error"
+
+
 def ready():
     global _last_check, _last_ok
     # Cache both outcomes briefly to avoid opening a database session per request.
@@ -49,7 +80,7 @@ def ready():
             try:
                 _last_ok = bool(ping_database())
             except Exception as exc:
-                LOG.warning("Database check failed (%s)", type(exc).__name__)
+                LOG.warning("Database check failed: %s", failure_category(exc))
                 _last_ok = False
             _last_check = time.monotonic()
         return _last_ok
