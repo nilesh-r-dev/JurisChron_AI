@@ -1,14 +1,14 @@
 """Cloud deployment stage 2: liveness and private workspace schema verification."""
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 import threading
 import time
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from backend.cloud_schema import connect_database, migration_data, verify_schema
+from backend.cloud_schema import connect_database, migrate, migration_data, verify_schema
 
-app = FastAPI(title="JurisChron cloud connectivity", docs_url=None,
-              redoc_url=None, openapi_url=None)
 LOG = logging.getLogger("jurischron.cloud")
 _LOCK = threading.Lock()
 _last_check = float("-inf")
@@ -52,6 +52,26 @@ def failure_category(exc):
     if "too many" in message or "connection slots" in message:
         return "connection_limit"
     return "other_database_error"
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # Cloud schema bootstrap is idempotent; no user routes are installed here.
+    # Fail closed if the transactional migration or permissions check fails.
+    try:
+        await asyncio.to_thread(migrate)
+    except Exception as exc:
+        category = failure_category(exc)
+        state = getattr(exc, "sqlstate", None)
+        if isinstance(state, str) and len(state) == 5 and state.isalnum():
+            category += " [" + state + "]"
+        LOG.error("Cloud migration failed: %s", category)
+        raise RuntimeError("Cloud migration failed: " + category) from None
+    yield
+
+
+app = FastAPI(title="JurisChron cloud schema", docs_url=None,
+              redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 def ready():
