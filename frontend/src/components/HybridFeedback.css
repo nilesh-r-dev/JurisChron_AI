@@ -1,0 +1,10 @@
+.jc-hybrid-feedback{margin:8px 0 2px;color:inherit;max-width:650px}
+.jc-feedback-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.jc-feedback-actions .icon[aria-pressed=true]{color:#63b7df;background:rgba(72,154,201,.16);border-radius:7px}
+.jc-feedback-form{display:grid;gap:12px;margin-top:10px;border:1px solid rgba(131,151,174,.3);border-radius:12px;padding:16px;background:rgba(128,148,170,.07)}
+.jc-feedback-head{display:flex;align-items:center;justify-content:space-between}
+.jc-feedback-form label{display:grid;gap:6px;font-size:.87rem;font-weight:600}
+.jc-feedback-form textarea,.jc-feedback-form select{color:inherit;background:transparent;border:1px solid rgba(131,151,174,.35);border-radius:7px;padding:9px;font:inherit;font-weight:400;width:100%;box-sizing:border-box}
+.jc-feedback-form textarea{resize:vertical;min-height:55px}
+.jc-feedback-form select option{background:#18212a;color:#f1f5f9}
+.jc-feedback-form button{width:auto}

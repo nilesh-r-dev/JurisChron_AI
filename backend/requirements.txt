@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-docx
+python-multipart
+pytesseract
+Pillow
+requests
+numpy
+pypdf
+pypdfium2

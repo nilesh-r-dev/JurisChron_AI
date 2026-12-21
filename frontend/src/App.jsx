@@ -1,0 +1,403 @@
+import LearningStudio from "./pages/LearningStudio";
+import { useTheme } from "./hooks/useTheme";
+import { ChatProvider } from "./context/ChatContext";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState
+} from "react";
+
+import {
+  Routes,
+  Route,
+  Navigate,
+  useNavigate,
+  useLocation
+} from "react-router-dom";
+
+import { useWorkspaceApi, useMemberWorkspace } from "./hooks/useWorkspaceApi";
+import MainLayout from "./layouts/MainLayout";
+
+const Chat = lazy(() => import("./pages/Chat"));
+const Cases = lazy(() => import("./pages/Cases"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Documents = lazy(() => import("./pages/Documents"));
+const Timeline = lazy(() => import("./pages/Timeline"));
+const LegalResearch = lazy(() => import("./pages/LegalResearch"));
+const Analytics = lazy(() => import("./pages/Analytics"));
+const Settings = lazy(() => import("./pages/Settings"));
+
+export default function App() {
+  const api=useWorkspaceApi(), member=useMemberWorkspace();
+
+  const [sessions, setSessions] = useState([]);
+  const [totalChats, setTotalChats] = useState(0);
+  const [cases, setCases] = useState([]);
+  const [active, setActive] = useState(null);
+  const [caseId, setCaseId] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [question, setQuestion] = useState("");
+  const [voiceContextRevision, setVoiceContextRevision] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState("");
+  const [error, setError] = useState("");
+  const [online, setOnline] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const { theme, dark, setTheme, toggleTheme } = useTheme();
+
+  const lock = useRef(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  async function refresh() {
+
+    const [health, history, library] =
+      await Promise.allSettled([
+        api("/chat/health"),
+        api("/chat/sessions?limit=200"),
+        api("/cases")
+      ]);
+
+    setOnline(
+      health.status === "fulfilled" &&
+      health.value?.status === "ok"
+    );
+
+    if (history.status === "fulfilled") {
+
+      const list = history.value.sessions || [];
+
+      setSessions(list);
+      setTotalChats(history.value.total ?? list.length);
+
+      setActive(old => old
+        ? list.find(s => s.session_id === old.session_id) || old
+        : null
+      );
+    }
+
+    if (library.status === "fulfilled") {
+      setCases(library.value.cases || []);
+    }
+
+    const failed = [health, history, library]
+      .filter(item => item.status === "rejected");
+
+    if (failed.length) {
+      setError(
+        failed.map(item => item.reason.message).join(" | ")
+      );
+    }
+  }
+
+  
+  function rememberChat(sessionId) {
+    try {
+      if (sessionId) {
+        localStorage.setItem(
+          "jurischron.active.session",
+          sessionId
+        );
+      } else {
+        localStorage.removeItem(
+          "jurischron.active.session"
+        );
+      }
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+
+  useEffect(() => {
+    refresh();
+    try {
+      const saved = localStorage.getItem(
+        "jurischron.active.session"
+      );
+      if (saved) openChat(saved);
+    } catch (error) {
+      console.warn(error);
+    }
+  }, []);
+
+
+  async function run(action) {
+
+    if (lock.current) return;
+
+    lock.current = true;
+    setBusy(true);
+    setError("");
+
+    try {
+      await action();
+    } catch (error) {
+      setError(error.message || "Request failed.");
+    } finally {
+      lock.current = false;
+      setBusy(false);
+      setPending("");
+    }
+  }
+
+  function newChat(id = "") {
+    setVoiceContextRevision(v => v + 1);
+
+    setActive(null);
+    rememberChat(null);
+    setCaseId(id);
+    setMessages([]);
+    setQuestion("");
+    setError("");
+    setMenuOpen(false);
+
+    navigate("/");
+  }
+
+  function openChat(id) {
+
+    run(async () => {
+
+      const session = await api(
+        "/chat/sessions/" + encodeURIComponent(id)
+      );
+
+      setActive(session);
+      rememberChat(session.session_id);
+      setCaseId(session.case_id || "");
+      setMessages(session.messages || []);
+      setQuestion("");
+      setMenuOpen(false);
+
+      navigate("/");
+    });
+  }
+
+  function send(text) {
+
+    const q = String(text || "").trim();
+
+    if (!q) return;
+
+    run(async () => {
+
+      setPending("Thinking…");
+
+      let session = active;
+
+      if (!session) {
+        session = await api(
+          "/chat/sessions",
+          "POST",
+          caseId ? { case_id: caseId } : {}
+        );
+
+        setActive(session);
+      rememberChat(session.session_id);
+      }
+
+      const answer = await api(
+        "/chat/memory",
+        "POST",
+        {
+          session_id: session.session_id,
+          question: q
+        }
+      );
+
+      setMessages(old => [
+        ...old,
+        {
+          question: q,
+          answer: answer.answer,
+          response: answer
+        }
+      ]);
+
+      setQuestion("");
+
+      await refresh();
+    });
+  }
+
+  function upload(files) {
+
+    if (!files.length) return;
+
+    run(async () => {
+
+      setPending(
+        "Uploading and indexing " +
+        files.length +
+        " document(s)..."
+      );
+
+      const form = new FormData();
+
+      for (const file of files) {
+        form.append("files", file);
+      }
+
+      const result = await api(
+        "/upload-multiple",
+        "POST",
+        form
+      );
+
+      if (!result.case_id) {
+        throw new Error(
+          "Upload did not return a case ID."
+        );
+      }
+
+      newChat(result.case_id);
+
+      await refresh();
+    });
+  }
+
+  function rename() {
+
+    if (!active || busy) return;
+
+    const title = window.prompt(
+      "New conversation title",
+      active.title || ""
+    );
+
+    if (!title?.trim()) return;
+
+    run(async () => {
+
+      const updated = await api(
+        "/chat/sessions/" +
+        encodeURIComponent(active.session_id),
+        "PATCH",
+        { title: title.trim() }
+      );
+
+      setActive(updated);
+
+      await refresh();
+    });
+  }
+
+  function remove() {
+
+    if (!active || busy) return;
+
+    if (!window.confirm(
+      "Delete this conversation? Case documents are stored separately."
+    )) return;
+
+    run(async () => {
+
+      await api(
+        "/chat/sessions/" +
+        encodeURIComponent(active.session_id),
+        "DELETE"
+      );
+
+      newChat();
+
+      await refresh();
+    });
+  }
+
+  const pageTitle = ({
+  "/cases": "Case Library",
+  "/dashboard": "Dashboard",
+  "/documents": "Documents",
+  "/timeline": "Timeline",
+  "/legal-research": "Legal Research",
+  "/analytics": "Analytics",
+  "/settings": "Settings"
+})[location.pathname] || active?.title || "New conversation";
+
+  const ui = {
+    voiceContextRevision,
+    sessions,
+    totalChats,
+    cases,
+    active,
+    caseId,
+    setCaseId,
+    messages,
+    question,
+    setQuestion,
+    busy,
+    pending,
+    error,
+    online,
+    menuOpen,
+    setMenuOpen,
+    dark,
+    pageTitle,
+
+    chatPage: location.pathname === "/",
+
+    theme, setTheme, toggleTheme,
+
+    clearError: () => setError(""),
+
+    refresh: () => run(refresh),
+
+    newChat,
+    openChat,
+    send,
+    upload,
+    rename,
+    remove
+  };
+
+  return (
+    <ChatProvider value={ui}>
+<MainLayout ui={ui}>
+
+      <Suspense fallback={<p className="page">Loading workspace...</p>}>
+
+        <Routes>
+        <Route path="/learning-studio" element={member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
+
+          <Route
+            path="/"
+            element={<Chat ui={ui} />}
+          />
+
+          <Route
+            path="/cases"
+            element={<Cases ui={ui} />}
+          />
+
+          <Route
+            path="/dashboard"
+            element={<Dashboard ui={ui} />}
+          />
+
+          <Route
+            path="*"
+            element={<Navigate to="/" replace />}
+          />
+
+        <Route path="/documents" element={<Documents ui={ui} />} />
+<Route path="/timeline" element={<Timeline ui={ui} />} />
+<Route path="/legal-research" element={<LegalResearch ui={ui} />} />
+<Route path="/analytics" element={<Analytics ui={ui} />} />
+<Route path="/settings" element={<Settings ui={ui} />} />
+</Routes>
+
+      </Suspense>
+
+    </MainLayout>
+</ChatProvider>
+  );
+}

@@ -1,0 +1,55 @@
+# Python environments
+.venv/
+.venv312/
+venv/
+__pycache__/
+*.pyc
+
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Credentials and secrets
+.env
+.env.*
+!.env.example
+client_secret*.json
+*token*.txt
+credentials.json
+mail.json
+*.pem
+*.key
+
+# Private databases and documents
+*.db
+*.sqlite
+*.sqlite3
+*.pdf
+*.docx
+uploads/
+vector_store/
+member_workspaces/
+google_auth/
+reports/
+
+# Large datasets and models
+dataset/
+datasets/
+models/
+*.gguf
+*.safetensors
+
+# Temporary files
+*.log
+backups/
+temp/
+.cache/
+# Backup and duplicate files
+*.bak
+*.backup
+*-Nilesh*.py
+main_backup.py
+project_archive/
+judgment_library/
+legal_library/

@@ -1,0 +1,26 @@
+.jc-voice{position:relative;display:flex;flex:0 0 auto;align-items:center;text-align:left}
+.jc-voice-controls{display:flex;align-items:center;gap:2px}
+.jc-voice .jc-voice-mic{width:36px;height:36px;display:grid;place-items:center;padding:0;border-radius:10px;color:var(--muted,#607183)}
+.jc-voice .jc-voice-mic:hover:not(:disabled){background:var(--soft,#e7edf6);color:var(--accent,#337ea1)}
+.jc-voice .jc-voice-recording{color:#e65a60;background:rgba(230,90,96,.14);
+  animation:jc-voice-pulse 1.4s ease-in-out infinite}
+@keyframes jc-voice-pulse{50%{box-shadow:0 0 0 4px rgba(230,90,96,.18)}}
+@media(prefers-reduced-motion:reduce){.jc-voice .jc-voice-recording{animation:none}}
+.jc-voice-language{display:flex;align-items:center;gap:3px;border:1px solid var(--line,#ccd6de);
+  padding:5px 6px;border-radius:7px;color:var(--muted,#607183);font-size:11px;font-weight:600;white-space:nowrap}
+.jc-voice-language:hover{color:var(--text,#203046);background:var(--soft,#e7edf6)}
+.jc-voice-panel{position:absolute;bottom:calc(100% + 10px);left:0;z-index:30;width: min(284px, calc(100vw - 72px));padding:13px;
+  border:1px solid var(--line,#ccd6de);border-radius:13px;background:var(--paper,#fff);color:var(--text,#203046);
+  box-shadow:0 12px 35px rgba(0,0,0,.23);font-size:12px;line-height:1.45}
+.jc-voice-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;font-size:14px}
+.jc-voice-head button{padding:5px}
+.jc-voice-label{display:block;margin-bottom:5px;font-weight:600;color:var(--muted,#607183)}
+.jc-voice-panel select{width:100%;font-size:13px}
+.jc-voice-private{display:flex;align-items:center;gap:6px;font-weight:600;margin:10px 0 7px;color:var(--accent,#337ea1)}
+.jc-voice-consent{display:flex;align-items:flex-start;gap:8px;text-align:left;padding:8px;border-radius:8px;border:1px solid var(--line,#ccd6de)}
+.jc-voice-consent input{margin:3px 0 0;flex-shrink:0;accent-color:var(--accent,#337ea1)}
+.jc-voice-notice{color:var(--muted,#607183);margin:8px 0 0}
+.jc-voice-status{margin:10px 0 0;padding:8px;border-radius:8px;background:var(--soft,#e7edf6);overflow-wrap:anywhere}
+.jc-voice-panel .jc-voice-pack,.jc-voice-panel .jc-voice-cancel{width:100%;font-size:12px;padding:8px;margin-top:8px}
+.jc-voice-hidden-status{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(max-width:620px){.jc-voice-panel{left:-36px}}
