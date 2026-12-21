@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { idPath, validateFile, request, currentSession, authError } from './client.js'
+import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn } from './client.js'
 test('IDs and supported file types',()=>{
  assert.throws(()=>idPath('../private'))
  assert.equal(idPath('00000000-0000-4000-8000-000000000a01'),'00000000-0000-4000-8000-000000000a01')
@@ -28,6 +28,17 @@ test('API sends bearer, never credentials in URLs, rejects anonymous',async()=>{
  }finally{globalThis.fetch=old}
 })
 test('authentication errors are sanitized',()=>{
- assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password.')
+ assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password. If this is your first time on the cloud website, create a new account.')
  assert.ok(!authError({message:'private details'}).includes('private details'))
+})
+
+test('Google checks public provider settings and uses only the official OAuth flow',async()=>{
+ const old=globalThis.fetch; let enabled=false,calls=0
+ const client={auth:{signInWithOAuth:async(args)=>{calls++;assert.deepEqual(args,{provider:'google',options:{redirectTo:'https://jurischron-ai.vercel.app/',queryParams:{prompt:'select_account'}}});return {error:null}}}}
+ try{
+  globalThis.fetch=async(url,opts)=>{assert.equal(url,'https://loxpzgmgbuigwgkmpatx.supabase.co/auth/v1/settings');assert.equal(opts.headers.apikey,'fixture');assert.equal(opts.credentials,'omit');return Response.json({external:{google:enabled}})}
+  await assert.rejects(startGoogleSignIn(client,'https://jurischron-ai.vercel.app','fixture'),/not enabled/);assert.equal(calls,0)
+  enabled=true;await startGoogleSignIn(client,'https://jurischron-ai.vercel.app','fixture');assert.equal(calls,1)
+  globalThis.fetch=async()=>new Response('',{status:503});await assert.rejects(startGoogleSignIn(client,'https://jurischron-ai.vercel.app','fixture'),/could not be checked/);assert.equal(calls,1)
+ }finally{globalThis.fetch=old}
 })

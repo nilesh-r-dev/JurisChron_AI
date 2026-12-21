@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X } from 'lucide-react'
-import { cloudClient, currentSession, request, idPath, validateFile, authError } from './client.js'
+import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
 const callback = new URL(location.href)
@@ -64,9 +64,14 @@ function Login({client,session,recovery,callbackError,leaveRecovery}) {
       }
     }catch(e){setError(e.message)}finally{setBusy(false);lock.current=false}
   }
+  async function google(){
+    if(lock.current)return;lock.current=true;setBusy(true);setMessage('');setError('')
+    try{await startGoogleSignIn(client,location.origin)}catch(e){setError(e.message);setBusy(false);lock.current=false}
+  }
   const reset=mode==='reset', register=mode==='register', forgot=mode==='forgot'
   const title=reset?'Create new password':register?'Create your account':forgot?'Forgot password?':'Welcome back'
   return <Shell><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset link.':'Sign in to your legal workspace.'}/>
+    {(mode==='login'||register)&&<><button className="jc-auth-button jc-google" type="button" disabled={busy} onClick={google}><span className="jc-google-mark" aria-hidden="true">G</span>Continue with Google<ArrowRight size={18}/></button><div className="jc-divider"><span/>or use email<span/></div></>}
     <form className="jc-auth-form" onSubmit={submit}>
       {!reset&&<Email email={email} setEmail={setEmail}/>}
       {!forgot&&<Password value={pass} setValue={setPass} fresh={register||reset}/>}
@@ -75,7 +80,7 @@ function Login({client,session,recovery,callbackError,leaveRecovery}) {
       <Action disabled={busy}>{busy?'Please wait…':reset?'Update password':register?'Create account':forgot?'Send reset email':'Sign in'}</Action>
     </form>
     {mode==='login'?<p className="jc-auth-switch">New to JurisChron? <button disabled={busy} className="jc-text-button" type="button" onClick={()=>go('register')}>Create account</button></p>:!reset?<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={()=>go('login')}><ArrowLeft size={17}/>Back to sign in</button>:<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={async()=>{const result=await client.auth.signOut({scope:'local'});if(result.error)setError('Could not sign out. Try again.');else{leaveRecovery();go('login')}}}><ArrowLeft size={17}/>Cancel and sign out</button>}
-    <Notice error={error} message={message}/><p className="jc-auth-small">Use a unique JurisChron password, not your Gmail password. Cloud pilot: test accounts only.</p>
+    <Notice error={error} message={message}/><p className="jc-auth-small">First time on the cloud website? Create your account or use Google when configured. Desktop accounts have not been migrated. Use a unique JurisChron password.</p>
   </Shell>
 }
 function Profile({user,onSave,onCancel,onLogout}){
