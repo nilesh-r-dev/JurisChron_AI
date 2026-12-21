@@ -8,6 +8,8 @@ import time
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from backend.cloud_schema import connect_database, migrate, migration_data, verify_schema
+from backend.cloud_auth_schema import migrate_auth, migration_data_v2, verify_auth_schema
+from backend.cloud_auth import router as auth_router, config as auth_config
 
 LOG = logging.getLogger("jurischron.cloud")
 _LOCK = threading.Lock()
@@ -20,7 +22,8 @@ def ping_database():
     _, checksum = migration_data()
     with connect_database() as conn:
         with conn.cursor() as cur:
-            return verify_schema(cur, checksum)
+            verify_schema(cur, checksum)
+            return verify_auth_schema(cur, migration_data_v2()[1])
 
 
 def failure_category(exc):
@@ -56,10 +59,11 @@ def failure_category(exc):
 
 @asynccontextmanager
 async def lifespan(_app):
-    # Cloud schema bootstrap is idempotent; no user routes are installed here.
+    # Cloud schema bootstrap is idempotent.
     # Fail closed if the transactional migration or permissions check fails.
     try:
         await asyncio.to_thread(migrate)
+        await asyncio.to_thread(migrate_auth)
     except Exception as exc:
         category = failure_category(exc)
         state = getattr(exc, "sqlstate", None)
@@ -72,6 +76,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="JurisChron cloud schema", docs_url=None,
               redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.include_router(auth_router)
 
 
 def ready():
@@ -90,7 +95,7 @@ def ready():
 
 @app.get("/")
 def index():
-    return {"service": "JurisChron AI", "stage": "workspace-schema",
+    return {"service": "JurisChron AI", "stage": "auth-foundation",
             "application_ready": False}
 
 
@@ -104,9 +109,11 @@ def readiness():
     ok = ready()
     return JSONResponse(
         {"database": "connected" if ok else "unavailable",
-         "stage": "workspace-schema",
+         "stage": "auth-foundation",
          "schema": "ready" if ok else "unavailable",
-         "schema_version": 1 if ok else None,
+         "schema_version": 2 if ok else None,
+         "auth_configured": bool(auth_config()),
+         "document_storage_ready": False,
          "application_ready": False},
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},
