@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X } from 'lucide-react'
+import { cloudClient, currentSession, request, idPath, validateFile, authError } from './client.js'
+
+const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
+const callback = new URL(location.href)
+const recoveryRequested = callback.searchParams.get('jc_auth') === 'reset'
+const RECOVERY_KEY = 'jc-cloud-recovery-user'
+function recoveryUser() { try { return sessionStorage.getItem(RECOVERY_KEY) } catch { return null } }
+function rememberRecovery(uid) { try { if(uid)sessionStorage.setItem(RECOVERY_KEY,uid);else sessionStorage.removeItem(RECOVERY_KEY) } catch {} }
+const callbackRequested = callback.searchParams.has('code') || callback.searchParams.has('error') || callback.searchParams.has('error_code') || callback.hash.includes('error=')
+const callbackFailed = callback.searchParams.has('error') || callback.searchParams.has('error_code') || callback.hash.includes('error=')
+function stripCallback() { history.replaceState(null, '', location.pathname) }
+function Heading({title,subtitle,icon:Icon=LockKeyhole}) {
+  return <><div className="jc-auth-symbol"><Icon size={25}/></div><h2>{title}</h2><p className="jc-auth-sub">{subtitle}</p></>
+}
+function Shell({children}) {
+  return <div className="jc-auth-screen"><aside className="jc-auth-brand"><div className="jc-auth-wordmark"><span className="jc-auth-mark"><Scale size={29}/></span><div><strong>JurisChron AI</strong><small>Legal intelligence</small></div></div><div className="jc-auth-hero"><div className="jc-hero-graphic"><span className="jc-orbit"/><span className="jc-orbit jc-orbit-two"/><span className="jc-orbit jc-orbit-three"/><div className="jc-hero-glass"><Scale size={70}/></div></div><h1>Your legal workspace.</h1><p>Organize cases and documents in one private workspace.</p><div className="jc-trust-row"><span><ShieldCheck size={17}/>Verified email</span><span><FolderLock size={17}/>Private case files</span></div></div><p className="jc-auth-foot">JurisChron cloud pilot · Use sample records only.</p></aside><main className="jc-auth-main"><section className="jc-auth-card"><div className="jc-card-glow"/><div className="jc-auth-card-inner">{children}</div></section><div className="jc-auth-main-foot"><LockKeyhole size={14}/>Account authentication · Cloud pilot</div></main></div>
+}
+function Password({value,setValue,label='Password',fresh=false}) {
+  const [shown,setShown]=useState(false)
+  return <label className="jc-field"><span>{label}</span><span className="jc-input-wrap"><LockKeyhole size={17}/><input autoComplete={fresh?'new-password':'current-password'} required type={shown?'text':'password'} minLength={fresh?15:1} maxLength={72} value={value} onChange={e=>setValue(e.target.value)} placeholder={fresh?'At least 15 characters':'Enter your password'}/><button type="button" className="jc-eye" aria-label={shown?'Hide password':'Show password'} onClick={()=>setShown(s=>!s)}>{shown?<EyeOff size={17}/>:<Eye size={17}/>}</button></span></label>
+}
+function Email({email,setEmail}) {
+  return <label className="jc-field"><span>Email address</span><span className="jc-input-wrap"><Mail size={17}/><input type="email" required maxLength={254} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></span></label>
+}
+function Action({children,disabled=false}) {return <button className="jc-auth-button jc-primary" disabled={disabled} type="submit">{children}<ArrowRight size={18}/></button>}
+function Notice({error,message}) {return <>{error&&<p role="alert" className="jc-auth-error">{error}</p>}{message&&<p role="status" className="jc-auth-success"><CheckCircle2 size={17}/>{message}</p>}</>}
+function safePassword(p,c) {
+  if (p!==c) throw new Error('The passwords do not match.')
+  if (p.length<15 || new TextEncoder().encode(p).length>72) throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
+}
+function Login({client,session,recovery,callbackError,leaveRecovery}) {
+  const [mode,setMode]=useState(recovery?'reset':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState('')
+  const [busy,setBusy]=useState(false),[error,setError]=useState(callbackError||''),[message,setMessage]=useState('')
+  const lock=useRef(false)
+  function go(v){setMode(v);setPass('');setConfirm('');setMessage('');setError('')}
+  async function submit(e){
+    e.preventDefault();if(lock.current)return;lock.current=true;setBusy(true);setMessage('');setError('')
+    try{
+      if(mode==='login'){
+        const {error}=await client.auth.signInWithPassword({email:email.trim(),password:pass})
+        if(error)throw new Error(authError(error))
+        setPass('')
+      }else if(mode==='register'){
+        safePassword(pass,confirm)
+        const {data,error}=await client.auth.signUp({email:email.trim(),password:pass,options:{emailRedirectTo:location.origin+'/'}})
+        if(error)throw new Error(authError(error))
+        // An immediate session is a configuration fault, not verified registration.
+        if(data.session){await client.auth.signOut({scope:'local'});throw new Error('Email confirmation is not enforced. Registration is paused.')}
+        go('login');setMessage('If this address can register, a verification email has been sent. Open the link in this browser, then sign in.')
+      }else if(mode==='forgot'){
+        const {error}=await client.auth.resetPasswordForEmail(email.trim(),{redirectTo:location.origin+'/?jc_auth=reset'})
+        if(error)throw new Error(authError(error))
+        go('login');setMessage('If the account exists, a password-reset link has been sent. Open it in this browser.')
+      }else if(mode==='reset'){
+        if(!recovery||!session)throw new Error('Request a new password reset link first.')
+        safePassword(pass,confirm)
+        const {error}=await client.auth.updateUser({password:pass})
+        if(error)throw new Error(authError(error))
+        const out=await client.auth.signOut({scope:'local'})
+        if(out.error)throw new Error('Password updated. Sign out and sign in again to continue.')
+        leaveRecovery();go('login');setMessage('Password updated. Sign in using your new password.')
+      }
+    }catch(e){setError(e.message)}finally{setBusy(false);lock.current=false}
+  }
+  const reset=mode==='reset', register=mode==='register', forgot=mode==='forgot'
+  const title=reset?'Create new password':register?'Create your account':forgot?'Forgot password?':'Welcome back'
+  return <Shell><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset link.':'Sign in to your legal workspace.'}/>
+    <form className="jc-auth-form" onSubmit={submit}>
+      {!reset&&<Email email={email} setEmail={setEmail}/>}
+      {!forgot&&<Password value={pass} setValue={setPass} fresh={register||reset}/>}
+      {(register||reset)&&<Password label="Confirm password" value={confirm} setValue={setConfirm} fresh/>}
+      {mode==='login'&&<button disabled={busy} className="jc-text-button jc-forgot" type="button" onClick={()=>go('forgot')}>Forgot password?</button>}
+      <Action disabled={busy}>{busy?'Please wait…':reset?'Update password':register?'Create account':forgot?'Send reset email':'Sign in'}</Action>
+    </form>
+    {mode==='login'?<p className="jc-auth-switch">New to JurisChron? <button disabled={busy} className="jc-text-button" type="button" onClick={()=>go('register')}>Create account</button></p>:!reset?<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={()=>go('login')}><ArrowLeft size={17}/>Back to sign in</button>:<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={async()=>{const result=await client.auth.signOut({scope:'local'});if(result.error)setError('Could not sign out. Try again.');else{leaveRecovery();go('login')}}}><ArrowLeft size={17}/>Cancel and sign out</button>}
+    <Notice error={error} message={message}/><p className="jc-auth-small">Use a unique JurisChron password, not your Gmail password. Cloud pilot: test accounts only.</p>
+  </Shell>
+}
+function Profile({user,onSave,onCancel,onLogout}){
+  const [name,setName]=useState(user.profile?.name||''),[age,setAge]=useState(user.profile?.age==null?'':String(user.profile.age)),[profession,setProfession]=useState(user.profile?.profession||'')
+  const [busy,setBusy]=useState(false),[error,setError]=useState('')
+  async function submit(e){e.preventDefault();if(busy)return;setBusy(true);setError('');try{await onSave({name:name.trim(),age:age===''?null:Number(age),profession})}catch(e){setError(e.message)}finally{setBusy(false)}}
+  return <Shell><Heading icon={UserRound} title={user.profile?'Edit profile':'Complete your profile'} subtitle="Your profile is tied to your verified email."/>
+    <form className="jc-auth-form" onSubmit={submit}>
+      <label className="jc-field"><span>Verified email</span><input readOnly value={user.email}/></label>
+      <label className="jc-field"><span>Full name</span><input required maxLength={200} value={name} onChange={e=>setName(e.target.value)} autoComplete="name" placeholder="Your full name"/></label>
+      <div className="jc-field-grid"><label className="jc-field"><span>Age (optional)</span><input type="number" min="13" max="120" step="1" value={age} onChange={e=>setAge(e.target.value)} placeholder="Age"/></label><label className="jc-field"><span>Occupation</span><select required value={profession} onChange={e=>setProfession(e.target.value)}><option value="">Select your role</option>{roles.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label></div>
+      <Action disabled={busy}>{busy?'Saving…':'Save profile'}</Action>
+    </form><Notice error={error}/><button className="jc-text-button jc-back" type="button" disabled={busy} onClick={onCancel||onLogout}>{onCancel?'Back to workspace':'Sign out'}</button>
+  </Shell>
+}
+function Workspace({client,user,onEdit,onLogout}){
+  const [cases,setCases]=useState([]),[selected,setSelected]=useState(''),[docs,setDocs]=useState([]),[title,setTitle]=useState(''),[file,setFile]=useState(null),[busy,setBusy]=useState(''),[error,setError]=useState(''),[message,setMessage]=useState(''),[nav,setNav]=useState(false)
+  const input=useRef(null),lock=useRef(false),alive=useRef(true),active=useRef('')
+  const api=useCallback(async(path,opts={})=>request(path,{...opts,session:await currentSession(client,user.id)}),[client,user.id])
+  const list=useCallback(async()=>{const d=await api('/api/member/cases');if(!Array.isArray(d.cases))throw new Error('Unexpected case response.');if(alive.current)setCases(d.cases);return d.cases},[api])
+  const listDocs=useCallback(async(id)=>{const d=await api('/api/member/cases/'+idPath(id)+'/documents');if(!Array.isArray(d.documents))throw new Error('Unexpected document response.');if(alive.current&&active.current===id)setDocs(d.documents)},[api])
+  async function run(label,fn){if(lock.current)return;lock.current=true;setBusy(label);setError('');setMessage('');try{await fn()}catch(e){if(alive.current)setError(e.message)}finally{lock.current=false;if(alive.current)setBusy('')}}
+  useEffect(()=>{alive.current=true;run('Loading cases…',list);return()=>{alive.current=false}},[list])
+  function select(id){active.current=id;setSelected(id);setDocs([]);setFile(null);setNav(false);if(input.current)input.current.value=''}
+  useEffect(()=>{if(!selected)return;const id=selected;listDocs(id).catch(e=>{if(alive.current&&active.current===id)setError(e.message)})},[selected,listDocs])
+  async function create(e){e.preventDefault();await run('Creating case…',async()=>{const c=await api('/api/member/cases',{method:'POST',json:{title:title.trim()}});idPath(c.id);await list();setTitle('');select(c.id);setMessage('Case created.')})}
+  async function upload(e){e.preventDefault();await run('Uploading document…',async()=>{const id=selected;validateFile(file);await api('/api/member/cases/'+idPath(id)+'/documents?filename='+encodeURIComponent(file.name),{method:'POST',file});await listDocs(id);setFile(null);if(input.current)input.current.value='';setMessage('Document stored. Search indexing is not enabled yet.')})}
+  async function download(d){await run('Preparing download…',async()=>{const blob=await api('/api/member/documents/'+idPath(d.id)+'/download',{download:true});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=d.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),15000)})}
+  const selectedCase=cases.find(c=>c.id===selected)
+  return <div className="jc-cloud"><aside className={'cloud-sidebar'+(nav?' open':'')}><div className="jc-auth-wordmark"><span className="jc-auth-mark"><Scale size={25}/></span><div><strong>JurisChron AI</strong><small>Legal workspace</small></div><button className="mobile-close cloud-icon" aria-label="Close navigation" onClick={()=>setNav(false)}><X/></button></div>
+    <nav aria-label="Workspace"><button className="cloud-nav selected" onClick={()=>{select('')}}><LibraryBig size={19}/>Case Library</button><button className="cloud-nav disabled" disabled title="Not implemented in the cloud yet"><MessageSquare size={19}/>AI Assistant <small>Coming soon</small></button><button className="cloud-nav disabled" disabled><BookOpen size={19}/>Legal Research <small>Coming soon</small></button><button className="cloud-nav" onClick={onEdit}><Settings size={19}/>Account settings</button></nav>
+    <div className="cloud-side-account"><UserRound size={20}/><div><b>{user.profile.name}</b><small>{user.email}</small></div><button className="cloud-icon" aria-label="Sign out" onClick={onLogout}><LogOut size={20}/></button></div></aside>
+    <main className="cloud-main"><header className="cloud-top"><button className="cloud-icon mobile-menu" aria-label="Open navigation" onClick={()=>setNav(true)}><Menu/></button><div><h1>Case Library</h1><p>Manage your private case files.</p></div><button disabled={!!busy} className="cloud-icon" aria-label="Refresh cases" onClick={()=>run('Refreshing…',async()=>{await list();if(selected)await listDocs(selected)})}><RefreshCw size={20}/></button></header>
+    <p className="cloud-pilot"><ShieldCheck size={19}/>Cloud pilot — upload sample documents only. AI answers, indexing, reports and Learning Studio are not yet available.</p>
+    <Notice error={error} message={message}/>{busy&&<p role="status" className="cloud-busy">{busy} The free backend can take a moment to wake up.</p>}
+    <div className="cloud-grid"><section className="cloud-panel"><h2>My cases <span>{cases.length}</span></h2><form onSubmit={create} className="cloud-create"><label className="jc-field"><span>New case title</span><input required maxLength={200} value={title} onChange={e=>setTitle(e.target.value)} placeholder="e.g. Sample contract dispute"/></label><button disabled={!!busy||!title.trim()} className="jc-auth-button jc-primary"><Plus size={18}/>Create case</button></form>
+    <div className="cloud-cases">{cases.length===0?<p className="cloud-empty">No cases yet. Create your first sample case.</p>:cases.map(c=><button disabled={!!busy} className={'cloud-case '+(c.id===selected?'active':'')} key={c.id} onClick={()=>select(c.id)}><FolderOpen size={21}/><span>{c.title}</span><ArrowRight size={16}/></button>)}</div></section>
+    <section className="cloud-panel"><h2>{selectedCase?.title||'Select a case'}</h2>{selectedCase?<><form className="cloud-upload" onSubmit={upload}><label className="jc-field"><span>Add documents (PDF, DOCX, TXT · 10 MB max)</span><input ref={input} type="file" accept=".pdf,.docx,.txt" onChange={e=>setFile(e.target.files[0]||null)}/></label><button disabled={!!busy||!file} className="jc-auth-button jc-primary"><Upload size={18}/>Upload document</button></form><h3>Documents</h3>{docs.length===0?<p className="cloud-empty">No documents in this case yet.</p>:docs.map(d=><div className="cloud-document" key={d.id}><FileText size={21}/><div><b>{d.filename}</b><small>{Math.ceil(d.size_bytes/1024)} KB · {d.uploaded?'Stored':'Upload incomplete — retry the same file'}</small></div><button className="cloud-icon" aria-label={'Download '+d.filename} disabled={!d.uploaded||!!busy} onClick={()=>download(d)}><Download size={19}/></button></div>)}</>:<div className="cloud-empty cloud-center"><FolderLock size={44}/><p>Select a case to see its documents.</p></div>}</section></div></main></div>
+}
+export default function App(){
+  const [client,setClient]=useState(null),[session,setSession]=useState(null),[booting,setBooting]=useState(true),[error,setError]=useState(''),[authNotice,setAuthNotice]=useState(''),[recovery,setRecovery]=useState(false),[user,setUser]=useState(null),[profileError,setProfileError]=useState(''),[editing,setEditing]=useState(false),[retry,setRetry]=useState(0),[profileRetry,setProfileRetry]=useState(0)
+  const recoveryFlag=useRef(false), callbackHandled=useRef(false)
+  useEffect(()=>{let cancelled=false,subscription;setBooting(true);setError('')
+    cloudClient().then(async c=>{
+      if(cancelled)return
+      const {data}=c.auth.onAuthStateChange((event,s)=>{
+        if(cancelled)return
+        if(event==='PASSWORD_RECOVERY'&&s){recoveryFlag.current=true;rememberRecovery(s.user.id);setRecovery(true)}
+        if(event==='SIGNED_OUT'){recoveryFlag.current=false;rememberRecovery(null);setRecovery(false)}
+        setSession(s??null)
+      });subscription=data.subscription
+      let {data:initial,error:initError}=await c.auth.getSession()
+      if(cancelled)return
+      if(!callbackHandled.current&&(callbackRequested||recoveryRequested)){
+        callbackHandled.current=true
+        const code=callback.searchParams.get('code')
+        const flowId=callback.searchParams.get('sb_flow_id')
+        let exchanged=null
+        if(!callbackFailed&&code&&code.length<=512){
+          const result=await c.auth.exchangeCodeForSession(code,flowId?{flowId}:undefined)
+          if(!result.error)exchanged=result.data.session
+        }
+        if(cancelled)return
+        if(!exchanged||(recoveryRequested&&!recoveryFlag.current)){
+          setAuthNotice('This verification or recovery link could not be completed. Request a new link and open it in the same browser.')
+          if(exchanged||initial.session){const out=await c.auth.signOut({scope:'local'});if(out.error)throw new Error('Previous session could not be cleared. Retry the connection.')}
+          setSession(null)
+        }else setSession(exchanged)
+      }else{
+        if(initial.session&&recoveryUser()===initial.session.user.id){recoveryFlag.current=true;setRecovery(true)}
+        setSession(initial.session??null)
+        if(initError)setAuthNotice('Your previous session could not be restored. Please sign in again.')
+      }
+      if(cancelled)return
+      stripCallback();setClient(c);setBooting(false)
+    }).catch(e=>{if(!cancelled){setError(e.message);setBooting(false)}})
+    return()=>{cancelled=true;subscription?.unsubscribe()}
+  },[retry])
+  const uid=session?.user?.id
+  useEffect(()=>{let active=true;setUser(null);setEditing(false);setProfileError('')
+    if(!uid||!client||recovery)return
+    currentSession(client,uid).then(s=>request('/api/auth/status',{session:s})).then(d=>{if(!d.user||d.user.id!==uid)throw new Error('Account verification failed.');if(active)setUser(d.user)}).catch(e=>{if(active)setProfileError(e.message)})
+    return()=>{active=false}
+  },[uid,client,recovery,profileRetry])
+  async function logout(){if(!client)return;const {error}=await client.auth.signOut({scope:'local'});if(error){setProfileError('Sign out could not be completed. Retry.');return}setUser(null);setSession(null);setEditing(false);setAuthNotice('')}
+  async function saveProfile(data){const s=await currentSession(client,uid);const d=await request('/api/auth/profile',{session:s,method:'PUT',json:data});if(d.user?.id!==uid)throw new Error('Account verification failed.');setUser(d.user);setEditing(false)}
+  if(booting||error)return <Shell><Heading title={error?'Connection unavailable':'Connecting securely…'} subtitle={error||'The cloud backend may take a moment to wake up.'}/>{error&&<button className="jc-auth-button jc-primary" onClick={()=>setRetry(n=>n+1)}>Retry connection <RefreshCw size={18}/></button>}</Shell>
+  if(recovery||!session)return <Login key={recovery?'recovery':'login'} client={client} session={session} recovery={recovery} callbackError={authNotice} leaveRecovery={()=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('')}}/>
+  if(profileError||!user||user.id!==uid)return <Shell><Heading title={profileError?'Account verification needed':'Opening your workspace…'} subtitle={profileError||'Checking your verified account and private workspace.'}/>{profileError&&<button className="jc-auth-button jc-primary" onClick={()=>setProfileRetry(n=>n+1)}>Retry <RefreshCw size={18}/></button>}<button className="jc-text-button jc-back" onClick={logout}>Sign out</button></Shell>
+  if(!user.profile||editing)return <Profile key={uid} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
+  return <Workspace key={uid} client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/>
+}
