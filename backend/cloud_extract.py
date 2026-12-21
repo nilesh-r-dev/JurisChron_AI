@@ -1,0 +1,94 @@
+"""Bounded document extraction worker. Never uses network or external AI."""
+import io
+import json
+import re
+import sys
+import zipfile
+from xml.etree import ElementTree as ET
+
+MAX_FILE=10*1024*1024
+MAX_TEXT=160000
+MAX_CHUNKS=160
+MAX_PAGES=120
+MAX_XML=8*1024*1024
+SIZE=1500
+OVERLAP=120
+W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+
+def clean(text):
+    text=re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\x7f]',' ',text)
+    return re.sub(r'[ \t]+',' ',text).strip()
+
+def chunks_of(text):
+    start=0
+    while start<len(text):
+        end=min(len(text),start+SIZE)
+        if end<len(text):
+            split=max(text.rfind(' ',start+SIZE//2,end),text.rfind('\n',start+SIZE//2,end))
+            if split>start:end=split
+        part=text[start:end].strip()
+        if part:yield part
+        if end>=len(text):break
+        start=max(start+1,end-OVERLAP)
+
+def parse_docx(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        entries=z.infolist()
+        if len(entries)>1000 or sum(x.file_size for x in entries)>40*1024*1024:
+            raise ValueError()
+        xml=z.getinfo('word/document.xml')
+        if xml.file_size>MAX_XML:raise ValueError()
+        raw=z.read(xml).decode('utf-8-sig')
+        if re.search(r'<!\s*(DOCTYPE|ENTITY)',raw,re.I):raise ValueError()
+        root=ET.fromstring(raw)
+        # Paragraphs, including table cell paragraphs, in original XML order.
+        return '\n'.join(''.join(e.text or '' for e in p.iter(W+'t')) for p in root.iter(W+'p'))
+
+def extract(data,media):
+    if not data or len(data)>MAX_FILE:raise ValueError()
+    partial=False
+    if media=='application/pdf':
+        import logging
+        logging.disable(logging.CRITICAL)
+        from pypdf import PdfReader
+        pdf=PdfReader(io.BytesIO(data),strict=False)
+        if pdf.is_encrypted:raise ValueError()
+        n=len(pdf.pages)
+        partial=n>MAX_PAGES
+        pages=((i+1,pdf.pages[i].extract_text() or '') for i in range(min(n,MAX_PAGES)))
+    elif media=='application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+        pages=((None,parse_docx(data)),)
+    elif media=='text/plain':
+        pages=((None,data.decode('utf-8-sig')),)
+    else:raise ValueError()
+    result=[]
+    remaining=MAX_TEXT
+    has_blank_page=False
+    for page,text in pages:
+        text=clean(text)
+        if not text:
+            if page is not None:has_blank_page=True
+            continue
+        if len(text)>remaining:partial=True
+        useful=text[:remaining];remaining-=len(useful)
+        for content in chunks_of(useful):
+            if len(result)>=MAX_CHUNKS:
+                return {'index_status':'partial','chunks':result}
+            result.append({'page_no':page,'content':content})
+        if remaining<=0:
+            partial=True;break
+    return {'index_status':('partial' if partial or has_blank_page else 'ready') if result else 'no_text','chunks':result}
+
+def main():
+    # Render Linux worker: limits apply before decoding/unpacking the untrusted file.
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS,(250*1024*1024,250*1024*1024))
+        resource.setrlimit(resource.RLIMIT_CPU,(12,13))
+        resource.setrlimit(resource.RLIMIT_FSIZE,(1024*1024,1024*1024))
+        result=extract(sys.stdin.buffer.read(MAX_FILE+1),sys.argv[1])
+    except Exception:
+        result={'index_status':'failed','chunks':[]}
+    sys.stdout.write(json.dumps(result,ensure_ascii=True,separators=(',',':')))
+
+if __name__=='__main__': main()
