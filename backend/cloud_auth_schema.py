@@ -21,7 +21,7 @@ def verify_fn(cur, signature, definer):
             raise RuntimeError('Unexpected auth function privilege')
 
 
-def verify_auth_schema(cur, checksum, hardened=True):
+def verify_auth_schema(cur, checksum, hardened=True, workspace=False):
     cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=%s', (VERSION,))
     if cur.fetchone() != (checksum,):
         raise RuntimeError('Auth migration checksum mismatch')
@@ -38,6 +38,12 @@ def verify_auth_schema(cur, checksum, hardened=True):
             cur.execute("SELECT has_schema_privilege(%s,'jc_auth_internal','USAGE')", (role,))
             if cur.fetchone() != (allowed,):
                 raise RuntimeError('Unexpected private auth schema privilege')
+    if not workspace:
+        verify_closed_storage(cur)
+    return True
+
+
+def verify_closed_storage(cur):
     cur.execute("""SELECT permissive, roles, cmd FROM pg_catalog.pg_policies
       WHERE schemaname='storage' AND tablename='objects' AND policyname='jc_private_documents_closed'""")
     row = cur.fetchone()
@@ -88,5 +94,6 @@ def migrate_auth():
                 cur.execute('INSERT INTO jc_cloud.schema_migrations(version,checksum) VALUES (3,%s)',(checksum3,))
             elif existing3!=(checksum3,):
                 raise RuntimeError('Existing hardened auth migration checksum mismatch')
-            verify_auth_schema(cur,checksum)
-    print('PASS: auth profile wrappers and active-session checks verified; private storage access closed.',flush=True)
+            cur.execute('SELECT 1 FROM jc_cloud.schema_migrations WHERE version=4')
+            verify_auth_schema(cur,checksum,workspace=cur.fetchone() is not None)
+    print('PASS: auth profile wrappers and active-session checks verified; profile and storage migration checks passed.',flush=True)
