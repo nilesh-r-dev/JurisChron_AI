@@ -7,9 +7,11 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:cloud": "vite build --config cloud/vite.config.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.121.0",
     "axios": "^1.22.0",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
