@@ -1,0 +1,280 @@
+"""Cloud chat and an outbound, authenticated local Ollama worker.
+Private tables remain inaccessible to client roles. No migration or grants needed.
+"""
+import hmac
+import json
+import os
+import re
+import time
+from contextlib import contextmanager
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from psycopg.rows import dict_row
+from backend.cloud_auth import verified_identity, clean_response
+from backend.cloud_retrieval import verified_session_id
+from backend.cloud_schema import connect_database
+from backend.cloud_workspace import rpc
+
+router=APIRouter(prefix="/api/member")
+worker_router=APIRouter(prefix="/api/ollama-worker")
+QUEUE_LOCK=536198242
+# One worker per cloud pilot. A monotonic heartbeat is not a database credential.
+_last_worker=0.0
+MAX_AGE_SQL="created_at < now()-interval '5 minutes'"
+
+class Input(BaseModel):
+    model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
+class CreateSession(Input):
+    case_id:UUID|None=None
+class ChatInput(Input):
+    question:str=Field(min_length=1,max_length=2000)
+    use_ollama:StrictBool=False
+class FeedbackInput(Input):
+    rating:str=Field(pattern='^(up|down)$')
+    reason:str=Field(default='',max_length=200)
+    comment:str=Field(default='',max_length=2000)
+class CompleteInput(Input):
+    turn_id:UUID
+    lease:UUID
+    answer:str=Field(default='',max_length=10000)
+    failed:StrictBool=False
+
+@contextmanager
+def db(identity=None):
+    """Revalidate the active Auth session inside each privileged transaction."""
+    try:
+        with connect_database() as conn:
+            with conn.cursor(row_factory=dict_row) as c:
+                c.execute("SET LOCAL statement_timeout='8s'")
+                c.execute("SET LOCAL lock_timeout='5s'")
+                if identity:
+                    token,uid,_=identity
+                    sid=verified_session_id(token,uid)
+                    c.execute("""SELECT 1 FROM auth.users u JOIN auth.sessions s ON s.user_id=u.id
+                    JOIN jc_cloud.profiles p ON p.user_id=u.id WHERE u.id=%s AND s.id=%s
+                    AND u.email_confirmed_at IS NOT NULL AND (s.not_after IS NULL OR s.not_after>now())""",(uid,sid))
+                    if not c.fetchone():raise HTTPException(401,"Verified active session required")
+                yield c
+    except HTTPException:raise
+    except Exception:raise HTTPException(503,"Private chat service unavailable; retry shortly") from None
+
+def lock(c):
+    c.execute("SELECT pg_advisory_xact_lock(%s)",(QUEUE_LOCK,))
+
+def worker_configured():
+    return bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('JC_OLLAMA_WORKER_TOKEN','')))
+
+def worker_online():
+    return worker_configured() and _last_worker>0 and time.monotonic()-_last_worker<90
+
+def worker_auth(request:Request):
+    # No Supabase key or account token is shared with the worker.
+    key=os.getenv('JC_OLLAMA_WORKER_TOKEN','')
+    if not worker_configured():raise HTTPException(503,'Ollama worker not configured')
+    supplied=request.headers.get('authorization','')
+    if len(supplied)!=71 or not hmac.compare_digest(supplied,'Bearer '+key):
+        raise HTTPException(401,'Worker authentication required')
+
+def serialize(row):
+    out=dict(row)
+    for k,v in out.items():
+        if isinstance(v,UUID):out[k]=str(v)
+        elif hasattr(v,'isoformat'):out[k]=v.isoformat()
+    s=out.get('status','')
+    if s.startswith('running:'):out['status']='running'
+    return out
+
+def session(c,uid,sid,for_update=False):
+    c.execute('SELECT id,case_id,title,updated_at FROM jc_cloud.sessions WHERE owner_id=%s AND id=%s'+(' FOR UPDATE' if for_update else ''),(uid,sid))
+    row=c.fetchone()
+    if not row:raise HTTPException(404,'Conversation not found')
+    return row
+
+def previous(c,uid,sid,limit=4):
+    c.execute("""SELECT question,answer,status,seq FROM jc_cloud.turns
+    WHERE owner_id=%s AND session_id=%s AND status NOT LIKE 'running:%%' AND status<>'queued'
+    ORDER BY seq DESC LIMIT %s""",(uid,sid,limit))
+    return list(reversed(c.fetchall()))
+
+def fallback(question,sources,mode):
+    if sources:
+        intro={'offline':'Ollama is offline. These passages are directly retrieved from your selected case.',
+               'failed':'Ollama could not produce a source-linked answer. These passages are directly retrieved from your selected case.',
+               'retrieved':'These are relevant passages from your selected case.'}.get(mode,'Retrieved case passages.')
+        return intro+'\n\n'+'\n\n'.join(f"[S{i+1}] {x['content']}" for i,x in enumerate(sources))+'\n\nThese excerpts do not establish a court finding. Review the original records.'
+    if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',question,re.I):
+        return 'Hello! How can I help you today?'
+    return ('No relevant indexed case passage was found. Try a specific keyword or index the document.' if mode=='retrieved'
+            else 'Ollama is not available for this question. Start the private worker to get a generated answer, or select a case to retrieve document excerpts.')
+
+def retrieve(token,case_id,question,history):
+    if not case_id:return []
+    # The authenticated search RPC enforces the caller's case ownership.
+    broad=bool(re.search(r'\b(summari[sz]e|summary|overview|what happened|what is this case|resolved|pending|status)\b',question,re.I))
+    follow=bool(re.search(r'\b(above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',question,re.I))
+    if follow and history and not broad:
+        query=(question+' '+history[-1]['question'])[:500]
+    else:query=question[:500]
+    r=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':query,'p_overview':broad})
+    sources=r.get('sources',[]) if isinstance(r,dict) else []
+    if not sources and follow:
+        r=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':'','p_overview':True})
+        sources=r.get('sources',[]) if isinstance(r,dict) else []
+    return sources[:8]
+
+def expire(c,uid=None):
+    # Expired jobs become honest fallbacks. No indefinite pending state.
+    q="SELECT owner_id,id,question,sources FROM jc_cloud.turns WHERE (status='queued' OR status LIKE 'running:%%') AND "+MAX_AGE_SQL
+    args=()
+    if uid:q+=' AND owner_id=%s';args=(uid,)
+    c.execute(q+' LIMIT 30 FOR UPDATE',args)
+    for t in c.fetchall():
+        c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s WHERE owner_id=%s AND id=%s",
+                  ('retrieved' if t['sources'] else 'unavailable',fallback(t['question'],t['sources'],'offline'),t['owner_id'],t['id']))
+
+@router.get('/chat/status')
+def chat_status(identity=Depends(verified_identity)):
+    with db(identity):pass
+    return clean_response({'worker_configured':worker_configured(),'worker_online':worker_online(),'model':'Ollama (operator laptop)'})
+
+@router.get('/chat/sessions')
+def sessions(identity=Depends(verified_identity)):
+    uid=identity[1]
+    with db(identity) as c:
+        c.execute("SELECT id,case_id,title,updated_at FROM jc_cloud.sessions WHERE owner_id=%s ORDER BY updated_at DESC LIMIT 100",(uid,))
+        rows=[serialize(r) for r in c.fetchall()]
+    return clean_response({'sessions':rows})
+
+@router.post('/chat/sessions')
+def create_session(payload:CreateSession,identity=Depends(verified_identity)):
+    uid=identity[1]
+    with db(identity) as c:
+        lock(c)
+        if payload.case_id:
+            c.execute('SELECT 1 FROM jc_cloud.cases WHERE owner_id=%s AND id=%s',(uid,payload.case_id))
+            if not c.fetchone():raise HTTPException(404,'Case not found')
+        c.execute('SELECT count(*) AS n FROM jc_cloud.sessions WHERE owner_id=%s',(uid,))
+        if c.fetchone()['n']>=100:raise HTTPException(409,'Conversation limit reached')
+        c.execute('INSERT INTO jc_cloud.sessions(owner_id,case_id,title) VALUES(%s,%s,%s) RETURNING id,case_id,title,updated_at',(uid,payload.case_id,'New conversation'))
+        row=serialize(c.fetchone())
+    return clean_response(row,201)
+
+@router.get('/chat/sessions/{sid}')
+def session_detail(sid:UUID,identity=Depends(verified_identity)):
+    uid=identity[1]
+    with db(identity) as c:
+        s=serialize(session(c,uid,sid))
+        expire(c,uid)
+        c.execute("""SELECT t.id,t.seq,t.question,t.answer,t.status,t.sources,t.created_at,f.rating,f.reason,f.comment
+           FROM jc_cloud.turns t LEFT JOIN jc_cloud.feedback f ON f.owner_id=t.owner_id AND f.turn_id=t.id
+           WHERE t.owner_id=%s AND t.session_id=%s ORDER BY t.seq LIMIT 100""",(uid,sid))
+        turns=[serialize(t) for t in c.fetchall()]
+    return clean_response({'session':s,'turns':turns,'worker_online':worker_online()})
+
+@router.post('/chat/sessions/{sid}/turns')
+def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
+    token,uid,_=identity
+    with db(identity) as c:
+        s=session(c,uid,sid)
+        history=previous(c,uid,sid)
+    sources=retrieve(token,s['case_id'],payload.question,history)
+    # Never send a case-specific question to the model without retrieved evidence.
+    # A member explicitly consents to laptop processing for each outbound turn.
+    want_model=payload.use_ollama and worker_online() and (not s['case_id'] or bool(sources))
+    with db(identity) as c:
+        lock(c); s=session(c,uid,sid,True); expire(c,uid)
+        c.execute("SELECT count(*) AS n,coalesce(max(seq),0) AS latest FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s",(uid,sid))
+        count=c.fetchone()
+        if count['n']>=100:raise HTTPException(409,'Conversation turn limit reached')
+        c.execute("SELECT 1 FROM jc_cloud.turns WHERE owner_id=%s AND (status='queued' OR status LIKE 'running:%%') LIMIT 1",(uid,))
+        if c.fetchone():raise HTTPException(409,'A response is already being generated')
+        c.execute("SELECT count(*) AS n FROM jc_cloud.turns WHERE owner_id=%s AND created_at>now()-interval '24 hours'",(uid,))
+        if c.fetchone()['n']>=60:raise HTTPException(429,'Daily chat limit reached')
+        if want_model:
+            c.execute("SELECT count(*) AS n FROM jc_cloud.turns WHERE (status='queued' OR status LIKE 'running:%') AND NOT ("+MAX_AGE_SQL+")")
+            if c.fetchone()['n']>=10:want_model=False
+        # A context race prevents a later turn being grounded in the wrong history.
+        if count['latest']!=(history[-1]['seq'] if history else 0):
+            raise HTTPException(409,'Conversation changed; refresh and try again')
+        mode='offline' if payload.use_ollama and not worker_online() else 'retrieved'
+        if want_model: status,answer='queued',''
+        else:
+            status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
+            answer=fallback(payload.question,sources,mode)
+            if not sources and s['case_id']:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
+            if not sources and not s['case_id'] and status!='ok':answer='A generated answer requires the Ollama worker and your permission. Open a case to retrieve document passages without the model.'
+        c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
+        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
+        (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))
+        turn=serialize(c.fetchone())
+        c.execute("UPDATE jc_cloud.sessions SET updated_at=now(),title=CASE WHEN title='New conversation' THEN %s ELSE title END WHERE owner_id=%s AND id=%s",
+                  (payload.question[:120],uid,sid))
+    return clean_response(turn,201)
+
+@router.post('/chat/turns/{tid}/feedback')
+def feedback(tid:UUID,payload:FeedbackInput,identity=Depends(verified_identity)):
+    uid=identity[1]
+    with db(identity) as c:
+        c.execute("SELECT 1 FROM jc_cloud.turns WHERE owner_id=%s AND id=%s AND status<>'queued' AND status NOT LIKE 'running:%%'",(uid,tid))
+        if not c.fetchone():raise HTTPException(404,'Answer not found')
+        c.execute("""INSERT INTO jc_cloud.feedback(owner_id,turn_id,rating,reason,comment) VALUES(%s,%s,%s,%s,%s)
+        ON CONFLICT(owner_id,turn_id) DO UPDATE SET rating=excluded.rating,reason=excluded.reason,comment=excluded.comment,updated_at=now()""",
+        (uid,tid,payload.rating,payload.reason,payload.comment))
+    return clean_response({'saved':True})
+
+@router.delete('/chat/sessions/{sid}')
+def remove(sid:UUID,identity=Depends(verified_identity)):
+    uid=identity[1]
+    with db(identity) as c:
+        session(c,uid,sid,True)
+        c.execute('DELETE FROM jc_cloud.sessions WHERE owner_id=%s AND id=%s',(uid,sid))
+    return clean_response({'deleted':True})
+
+@worker_router.post('/claim',dependencies=[Depends(worker_auth)])
+def claim():
+    global _last_worker
+    with db() as c:
+        lock(c);expire(c)
+        # Only explicitly queued jobs. Neither user email nor owner/case IDs leave this endpoint.
+        c.execute("""SELECT t.owner_id,t.id,t.session_id,t.seq,t.question,t.sources,s.case_id
+        FROM jc_cloud.turns t JOIN jc_cloud.sessions s ON s.owner_id=t.owner_id AND s.id=t.session_id
+        WHERE t.status='queued' AND t.created_at>now()-interval '5 minutes' AND NOT EXISTS
+        (SELECT 1 FROM jc_cloud.turns WHERE status LIKE 'running:%' AND created_at>now()-interval '5 minutes')
+        ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED""")
+        job=c.fetchone()
+        if not job:
+            _last_worker=time.monotonic()
+            return clean_response({'job':None})
+        lease=str(uuid4())
+        c.execute("UPDATE jc_cloud.turns SET status=%s WHERE owner_id=%s AND id=%s",('running:'+lease,job['owner_id'],job['id']))
+        c.execute("""SELECT question,answer FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s AND seq<%s
+          AND status NOT LIKE 'running:%%' AND status<>'queued' ORDER BY seq DESC LIMIT 4""",(job['owner_id'],job['session_id'],job['seq']))
+        history=[{'question':x['question'][:600],'answer':x['answer'][:900]} for x in reversed(c.fetchall())]
+    _last_worker=time.monotonic()
+    return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':job['case_id'] is not None,
+      'sources':[{'ref':f'S{i+1}','content':x['content']} for i,x in enumerate(job['sources'])],'history':history}})
+
+def checked_answer(answer,sources,question,failed):
+    if failed or not answer.strip() or len(answer)>10000:
+        return ('retrieved' if sources else 'unavailable',fallback(question,sources,'failed'))
+    if sources:
+        refs=re.findall(r'\[S(\d+)\]',answer)
+        if not refs or any(len(n)>3 or not 1<=int(n)<=len(sources) for n in refs):
+            return 'retrieved',fallback(question,sources,'failed')
+        return 'draft',answer.strip()
+    # Never display synthetic legal sources in general conversation.
+    if re.search(r'\[S\d+\]',answer):return 'unavailable',fallback(question,[],'failed')
+    return 'draft',answer.strip()
+
+@worker_router.post('/complete',dependencies=[Depends(worker_auth)])
+def complete(payload:CompleteInput):
+    global _last_worker
+    with db() as c:
+        c.execute("SELECT owner_id,id,question,sources FROM jc_cloud.turns WHERE id=%s AND status=%s AND NOT ("+MAX_AGE_SQL+") FOR UPDATE",(payload.turn_id,'running:'+str(payload.lease)))
+        job=c.fetchone()
+        if not job:raise HTTPException(404,'Job expired or lease invalid')
+        status,answer=checked_answer(payload.answer,job['sources'],job['question'],payload.failed)
+        c.execute('UPDATE jc_cloud.turns SET status=%s,answer=%s WHERE owner_id=%s AND id=%s',(status,answer,job['owner_id'],job['id']))
+    _last_worker=time.monotonic()
+    return clean_response({'saved':True})

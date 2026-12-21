@@ -14,6 +14,7 @@ from backend.cloud_workspace_schema import migrate_workspace, verify_workspace
 from backend.cloud_workspace import router as workspace_router
 from backend.cloud_retrieval_schema import migrate_retrieval,verify_retrieval
 from backend.cloud_retrieval import router as retrieval_router
+from backend.cloud_chat import router as chat_router, worker_router, worker_configured
 
 LOG = logging.getLogger("jurischron.cloud")
 _LOCK = threading.Lock()
@@ -87,6 +88,8 @@ app = FastAPI(title="JurisChron cloud schema", docs_url=None,
 app.include_router(auth_router)
 app.include_router(workspace_router)
 app.include_router(retrieval_router)
+app.include_router(chat_router)
+app.include_router(worker_router)
 
 
 def ready():
@@ -105,7 +108,7 @@ def ready():
 
 @app.get("/")
 def index():
-    return {"service": "JurisChron AI", "stage": "private-document-retrieval",
+    return {"service": "JurisChron AI", "stage": "private-document-chat",
             "application_ready": False}
 
 
@@ -119,12 +122,14 @@ def readiness():
     ok = ready()
     return JSONResponse(
         {"database": "connected" if ok else "unavailable",
-         "stage": "private-document-retrieval",
+         "stage": "private-document-chat",
          "schema": "ready" if ok else "unavailable",
          "schema_version": 5 if ok else None,
          "auth_configured": bool(auth_config()),
          "document_storage_ready": bool(ok and auth_config()),
          "document_retrieval_ready": bool(ok and auth_config()),
+         "chat_ready": bool(ok and auth_config()),
+         "ollama_worker_configured": worker_configured(),
          "application_ready": False},
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},
