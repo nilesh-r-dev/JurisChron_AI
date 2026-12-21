@@ -1,11 +1,11 @@
-"""Cloud deployment stage 1: liveness and read-only Postgres connectivity only."""
+"""Cloud deployment stage 2: liveness and private workspace schema verification."""
 import logging
-import os
 import threading
 import time
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from backend.cloud_schema import connect_database, migration_data, verify_schema
 
 app = FastAPI(title="JurisChron cloud connectivity", docs_url=None,
               redoc_url=None, openapi_url=None)
@@ -16,29 +16,11 @@ _last_ok = False
 
 
 def ping_database():
-    # Use separate password input so special characters need no URI escaping.
-    # No credentials or connection exception messages are returned or logged.
-    import psycopg
-
-    host = os.environ["JC_DB_HOST"].strip()
-    user = os.environ["JC_DB_USER"].strip()
-    password = os.environ["JC_DB_PASSWORD"]
-    if not host.endswith(".pooler.supabase.com") or not user or not password:
-        raise ValueError("Invalid cloud database settings")
-    with psycopg.connect(
-        host=host,
-        port=5432,
-        dbname="postgres",
-        user=user,
-        password=password,
-        sslmode="verify-full",
-        sslrootcert=os.environ.get("JC_DB_CA_FILE", "system"),
-        connect_timeout=5,
-        application_name="jurischron-connectivity",
-    ) as conn:
+    # Read-only verification of the migration marker, protected tables and grants.
+    _, checksum = migration_data()
+    with connect_database() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1")
-            return cur.fetchone() == (1,)
+            return verify_schema(cur, checksum)
 
 
 def failure_category(exc):
@@ -88,7 +70,7 @@ def ready():
 
 @app.get("/")
 def index():
-    return {"service": "JurisChron AI", "stage": "connectivity-only",
+    return {"service": "JurisChron AI", "stage": "workspace-schema",
             "application_ready": False}
 
 
@@ -102,7 +84,10 @@ def readiness():
     ok = ready()
     return JSONResponse(
         {"database": "connected" if ok else "unavailable",
-         "stage": "connectivity-only"},
+         "stage": "workspace-schema",
+         "schema": "ready" if ok else "unavailable",
+         "schema_version": 1 if ok else None,
+         "application_ready": False},
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},
     )
