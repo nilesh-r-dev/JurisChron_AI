@@ -46,6 +46,17 @@ def upstream(path,token,body=None):
             if len(raw)>262144: raise ValueError('Unexpected auth response')
             return json.loads(raw)
     except HTTPError as exc:
+        if path.startswith('/rest/v1/rpc/'):
+            try:
+                code=json.loads(exc.read(8192)).get('code')
+            except (ValueError,AttributeError):
+                code=None
+            if code=='42501':
+                raise HTTPException(403,'Requested workspace is unavailable or access is denied') from None
+            if code=='22023':
+                raise HTTPException(422,'Invalid input') from None
+            if code=='P0001':
+                raise HTTPException(409,'Workspace limit reached') from None
         if exc.code in (401,403):
             raise HTTPException(401,'Verified sign-in required') from None
         if exc.code==429:
