@@ -85,7 +85,6 @@ export default function MainLayout({ ui, children }) {
 
         </header>
 
-        {ui.cloud&&<div className="cloud-original-notice">Cloud preview · Use sample documents only. AI answers are drafts.</div>}
         {ui.error && (
           <div className="error" role="alert">
             <span>{ui.error}</span>
