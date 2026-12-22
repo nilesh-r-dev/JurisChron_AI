@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import ssl
 import sys
 from contextlib import closing
 from datetime import datetime, timezone
@@ -270,15 +271,80 @@ class Storage:
         require(status==200 and hashlib.sha256(raw).hexdigest()==d['sha256'],'Uploaded file did not match its original SHA-256. No records were overwritten.')
         return path
 
+class DictCursor:
+    # pg8000 is DB-API compliant but returns positional rows. Preserve the
+    # importer's tested dict-row contract without interpolating SQL values.
+    def __init__(self, cursor):
+        self.raw=cursor
+    def __enter__(self):
+        return self
+    def __exit__(self, *exc):
+        self.raw.close()
+    def execute(self, sql, args=()):
+        self.raw.execute(sql,args)
+        return self
+    def as_dict(self,row):
+        if row is None:return None
+        return dict(zip((col[0] for col in self.raw.description),row))
+    def fetchone(self):
+        return self.as_dict(self.raw.fetchone())
+    def fetchall(self):
+        return [self.as_dict(r) for r in self.raw.fetchall()]
+
+class Pg8000Connection:
+    def __init__(self, conn):
+        self.raw=conn
+    def __enter__(self):
+        return self
+    def __exit__(self, kind, value, trace):
+        # The migration explicitly commits only after verification. Never
+        # commit on context exit. Close the connection on every path.
+        try:
+            if kind is not None:
+                self.raw.rollback()
+        except Exception:
+            pass  # Preserve the original exception, even if the socket died.
+        finally:
+            try:self.raw.close()
+            except Exception:
+                if kind is None:raise
+    def cursor(self):
+        return DictCursor(self.raw.cursor())
+    def rollback(self):
+        self.raw.rollback()
+    def commit(self):
+        self.raw.commit()
+
 def connect_pg(password, cert):
+    # Prefer the pure-Python driver: Windows application-control policies can
+    # reject the libpq DLL even after psycopg[binary] installs successfully.
+    try:
+        import pg8000.dbapi as pg
+    except ImportError:
+        pg=None
+    if pg is not None:
+        # Explicit SSLContext is essential: never use the driver's opportunistic
+        # SSL defaults, never disable certificate or hostname verification.
+        tls=ssl.create_default_context(cafile=None if cert=='system' else cert)
+        tls.check_hostname=True
+        tls.verify_mode=ssl.CERT_REQUIRED
+        tls.minimum_version=ssl.TLSVersion.TLSv1_2
+        raw=pg.connect(host=HOST, port=5432, database='postgres',
+                       user='postgres.'+PROJECT, password=password,
+                       ssl_context=tls, timeout=60, application_name='jc-owner-import')
+        raw.autocommit=False
+        print('PASS: secure PostgreSQL connection (pg8000, verified TLS).',flush=True)
+        return Pg8000Connection(raw)
     try:
         import psycopg
         from psycopg.rows import dict_row
     except ImportError:
-        raise Stop('Install psycopg[binary] in .venv312 before using --apply.') from None
-    return psycopg.connect(host=HOST, port=5432, dbname='postgres', user='postgres.'+PROJECT,
-                           password=password, sslmode='verify-full',sslrootcert=cert,
-                           row_factory=dict_row, connect_timeout=12, application_name='jc-owner-import')
+        raise Stop('The PostgreSQL driver could not load (Windows DLL/import error or missing package). Install pg8000==1.31.8 in .venv312 and retry.') from None
+    raw=psycopg.connect(host=HOST, port=5432, dbname='postgres', user='postgres.'+PROJECT,
+                       password=password, sslmode='verify-full',sslrootcert=cert,
+                       row_factory=dict_row, connect_timeout=12, application_name='jc-owner-import')
+    print('PASS: secure PostgreSQL connection (psycopg, verified TLS).',flush=True)
+    return raw
 
 def owner_and_guard(c, expected_owner):
     c.execute("""SELECT u.id::text AS id FROM auth.users u JOIN jc_cloud.profiles p ON p.user_id=u.id
@@ -294,7 +360,7 @@ def owner_and_guard(c, expected_owner):
         AND c.relname IN ('profiles','workspace_admins','cases','documents','document_chunks','sessions','turns','feedback','knowledge_sources','knowledge_chunks')""")
     require(c.fetchone()['n']==10,'Cloud RLS protection differs from the expected schema.')
     for role in ('anon','authenticated','service_role'):
-        c.execute("SELECT has_schema_privilege(%s,'jc_cloud','USAGE') AS allowed",(role,))
+        c.execute("SELECT has_schema_privilege(%s::name,'jc_cloud','USAGE') AS allowed",(role,))
         require(not c.fetchone()['allowed'],'Private workspace schema grants are not safe.')
     return user
 
@@ -384,6 +450,7 @@ def migrate(plan,password,secret,cert):
             current=existing_maps(c,user)
             preflight(c,user,plan,current)
         conn.rollback()
+        print('PASS: verified owner, private storage and database limits.',flush=True)
         paths={}
         for i,d in enumerate(plan[2],1):
             paths[d['id']]=client.ensure(user,d)
@@ -440,6 +507,12 @@ def main():
     except Exception as exc:
         # Do not print credential-bearing connection errors, SQL values, or record text.
         print('IMPORT STOPPED:',type(exc).__name__)
+        # PostgreSQL SQLSTATE is five characters, never print raw error messages.
+        sqlstate=getattr(exc,'sqlstate',None)
+        if not sqlstate and exc.args and isinstance(exc.args[0],dict):
+            sqlstate=exc.args[0].get('C')
+        if isinstance(sqlstate,str) and re.fullmatch(r'[0-9A-Z]{5}',sqlstate):
+            print('PostgreSQL SQLSTATE:',sqlstate)
         print('No local records changed. Check the certificate, connection, and original schema. Database writes are transactional.')
         sys.exit(1)
 
