@@ -54,17 +54,16 @@ def main():
         names=[m['name'] for m in tags.get('models',[]) if isinstance(m.get('name'),str)]
     except Exception:
         print('Ollama is not reachable at 127.0.0.1:11434. Start the Ollama app and retry.');return 1
-    if DEFAULT_MODEL in names:model=DEFAULT_MODEL
-    else:
-        local=[n for n in names if not n.endswith('-cloud') and ':cloud' not in n]
-        if not local:print('No local model is installed.');return 1
-        print('Installed local models:',', '.join(local))
-        model=input('Enter exact local model name: ').strip()
-        if model not in local:print('Cancelled: select an installed local model.');return 1
+    local=[n for n in names if not n.endswith('-cloud') and ':cloud' not in n]
+    if not local:print('No local model is installed.');return 1
+    print('Installed local models:',', '.join(local))
+    default=DEFAULT_MODEL if DEFAULT_MODEL in local else ''
+    model=input('Enter exact trained model name'+(' (Enter = '+default+')' if default else '')+': ').strip() or default
+    if model not in local:print('Cancelled: select an installed local model.');return 1
     token=getpass.getpass('Paste the worker token from Render (hidden): ').strip()
     if not re.fullmatch(r'[0-9a-f]{64}',token):print('Invalid worker token format.');return 1
     print('Using model:',model)
-    print('Only consented sample queries are processed; Ctrl+C stops the worker.')
+    print('Only authorized queries are processed; Ctrl+C stops the worker.')
     connected=False
     while True:
         try:
@@ -72,7 +71,7 @@ def main():
             if not connected:print('CONNECTED: ready for JurisChron chat.');connected=True
             job=response.get('job')
             if not job:time.sleep(15);continue
-            print('Processing authorized sample question...')
+            print('Processing question...')
             result={'turn_id':job['turn_id'],'lease':job['lease'],'answer':'','failed':False}
             try: result['answer']=generate(job,model)
             except Exception:result['failed']=True
