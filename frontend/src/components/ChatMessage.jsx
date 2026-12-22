@@ -151,7 +151,6 @@ export default function ChatMessage({ message }) {
 
 
 
-        {data.cloud&&data.status==="draft"&&<small>AI draft. Verify all claims and source excerpts; no independent legal verification.</small>}
         {sources.length > 0 && (
 
           <details className="sources">

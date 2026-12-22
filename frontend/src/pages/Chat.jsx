@@ -196,13 +196,10 @@ export default function Chat() {
 
           </div>
 
-        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent} disabled={ui.busy||ui.waiting} onChange={e=>ui.setConsent(e.target.checked)}/> Allow this question, sample excerpts and recent chat history to be processed on the operator’s Ollama laptop.</label>}
+        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent===true} disabled={ui.busy||ui.waiting} onChange={e=>e.target.checked?ui.enableAI():ui.setConsent(false)}/> AI answers</label>}
         </form>
 
-        <small>
-          {ui.cloud&&(ui.workerOnline?"Ollama worker connected. ":"Ollama worker offline or not configured. ")}AI-assisted research. Verify important facts
-          and legal sources.
-        </small>
+        {!ui.cloud&&<small>AI-assisted research. Verify important facts and legal sources.</small>}
 
       </footer>
     </>

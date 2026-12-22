@@ -81,7 +81,7 @@ export default function Settings({ ui }) {
 
         <div className="service-row">
           <span>Local AI service</span>
-          <small>{ui.cloud?(ui.workerOnline?"Ollama connected":"Ollama offline or not configured"):"Accessed through FastAPI"}</small>
+          <small>{ui.cloud?(ui.workerOnline?"Connected":ui.workerOnline===null?"Checking":"Unavailable"):"Accessed through FastAPI"}</small>
         </div>
 
         <button
@@ -103,7 +103,7 @@ export default function Settings({ ui }) {
           This test does not change your saved chats.
         </p>
 
-        {ui.cloud?<p>Standalone multilingual testing has not been migrated. The original theme and connection settings remain available.</p>:<form className="research-card" onSubmit={test}>
+        {ui.cloud?<p>Multilingual testing is unavailable.</p>:<form className="research-card" onSubmit={test}>
 
           <select
             aria-label="Answer language"
