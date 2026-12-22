@@ -199,7 +199,7 @@ export default function ChatMessage({ message }) {
 
 
                 {data.cloud&&source.document_id&&<button type="button" className="outline" onClick={()=>download(source)}>Download source</button>}
-                {(!data.cloud&&source.source_url) && (
+                {((!data.cloud||["public_law","public_judgment"].includes(source.source_kind))&&source.source_url) && (
 
                   <a
 
