@@ -26,3 +26,22 @@ test('case and conversation aliases preserve IDs and titles',async()=>{
  assert.equal((await api('/cases')).cases[0].case_number,'Test')
  assert.equal((await api('/chat/sessions?limit=200')).sessions[0].session_id,id)
 })
+
+// Imported answers retain their original citation label and locator.
+test('historical source labels and references survive',()=>{const t=shapeTurn({id,status:'retrieved',answer:'See [S10]',sources:[{citation_id:'S10',source_reference:'Paragraph 16',content:'Fixture passage',chunk_no:0}]});assert.equal(t.sources[0].citation_id,'S10');assert.equal(t.sources[0].source_reference,'Paragraph 16');assert.equal(t.sources[0].text,'Fixture passage')})
+
+test('Learning Studio adapter uses explicit authenticated routes', async()=>{
+ const calls=[]
+ const api=originalAdapter(async(path,opts)=>{calls.push([path,opts]);return {}})
+ await api('/learning/library')
+ await api('/learning/lessons','POST',{question:'Test?',answer:'Fixture'})
+ await api('/learning/documents/'+id+'/passages?offset=25')
+ await api('/learning/library/document/'+id,'PATCH',{state:'private'})
+ const f=new File(['test'],'fixture.txt')
+ const data=new FormData();data.append('file',f)
+ await api('/learning/documents','POST',data)
+ assert.deepEqual(calls.map(x=>x[0]),['/api/learning/library','/api/learning/lessons','/api/learning/documents/'+id+'/passages?offset=25','/api/learning/library/document/'+id,'/api/learning/documents?filename=fixture.txt'])
+ assert.equal(calls[4][1].file.name,'fixture.txt')
+ await assert.rejects(api('/learning/documents/'+id+'/passages?offset=-1'),/Invalid/)
+ await assert.rejects(api('/learning/website-import','POST',{url:'https://example.test'}),/not connected/)
+})
