@@ -27,6 +27,24 @@ export function originalAdapter(api){
   const adapter=async(path,method='GET',data)=>{
     const clean=path.split('?')[0]
     let m
+    // Explicit owner-only API paths. All authorization remains server-side.
+    if(clean==='/learning/documents'&&method==='POST'){
+      const f=data?.get?.('file')
+      if(!f||!f.size||f.size>4*1024*1024||!/\.(pdf|docx|txt|md|csv)$/i.test(f.name))throw Error('Choose a supported non-empty file of up to 4 MiB.')
+      return api('/api/learning/documents?filename='+encodeURIComponent(f.name),{method:'POST',file:f})
+    }
+    if((['/learning/library','/learning/health'].includes(clean)&&method==='GET')||
+       (['/learning/lessons','/learning/chat'].includes(clean)&&method==='POST')){
+      return api('/api'+clean,{method,...(data===undefined?{}:{json:data})})
+    }
+    if((m=clean.match(/^\/learning\/documents\/([a-f0-9-]+)\/passages$/i))&&method==='GET'){
+      const offset=Number(new URLSearchParams(path.split('?')[1]||'').get('offset')||0)
+      if(!Number.isInteger(offset)||offset<0||offset>20000)throw Error('Invalid passage offset.')
+      return api('/api/learning/documents/'+idPath(m[1])+'/passages?offset='+offset,{method})
+    }
+    if((m=clean.match(/^\/learning\/library\/(document|lesson)\/([a-f0-9-]+)$/i))&&['PATCH','DELETE'].includes(method)){
+      return api('/api/learning/library/'+m[1]+'/'+idPath(m[2]),{method,...(data===undefined?{}:{json:data})})
+    }
     if(clean==='/chat/health'&&method==='GET')return {...await req('/chat/status'),status:'ok'}
     if(clean==='/cases'&&method==='GET'){
       const v=await req('/workspace/overview');return {cases:v.cases.map(shapeCase)}

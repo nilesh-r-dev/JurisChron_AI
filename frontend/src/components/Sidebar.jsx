@@ -16,7 +16,7 @@ export default function Sidebar({
   busy,
   newChat,
   openChat,
-  refresh
+  refresh, showLearning=true
 }) {
   return (
     <aside className="sidebar">
@@ -39,7 +39,7 @@ export default function Sidebar({
       </button>
 
       <nav>
-      <NavLink to="/learning-studio">Learning Studio</NavLink>
+      {showLearning&&<NavLink to="/learning-studio">Learning Studio</NavLink>}
         <NavLink to="/" end>
           <MessageSquare size={18} />
           AI Assistant
@@ -105,3 +105,4 @@ export default function Sidebar({
     </aside>
   );
 }
+
