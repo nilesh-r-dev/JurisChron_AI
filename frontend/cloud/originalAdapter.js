@@ -82,6 +82,10 @@ export function originalAdapter(api){
     if((m=clean.match(/^\/cloud-index\/([a-f0-9-]+)$/i))&&method==='POST')return req('/documents/'+idPath(m[1])+'/index','POST')
     if((m=clean.match(/^\/cloud-download\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/documents/'+idPath(m[1])+'/download',data?.filename||'document')
     if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report','jurischron-case-report.pdf')
+    if(clean==='/shared-search'&&method==='POST'){
+      const v=await req('/shared/search','POST',{question:data.question,mode:data.mode||'all'})
+      return {...v,sources:(v.sources||[]).map(shapeSource)}
+    }
     if((m=clean.match(/^\/cloud-search\/([a-f0-9-]+)$/i))&&method==='POST'){
       const v=await req('/cases/'+idPath(m[1])+'/search','POST',{question:data.question,overview:false})
       return {status:'retrieved',sources:v.sources.map(shapeSource),answer:v.sources.length?'Matching extracts from the selected case. Review the original records.':'No matching indexed passage found.'}

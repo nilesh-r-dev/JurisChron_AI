@@ -1,0 +1,134 @@
+"""Shared retrieval: only owner-approved public library sources, never private cases.
+The existing verified-session transaction is supplied by callers. No new grants.
+"""
+import re
+from urllib.parse import urlsplit
+
+STOP=set('a an the it its i me my about what which why how when where who tell give explain simple language please is are was were be been being of in on by to from for with that this these those and or can could would should do does did find search law legal judgment judgments case cases statute statutory section article above previous again more'.split())
+ACTS={
+ 'Constitution':r'constitution(?: of india)?|indian constitution',
+ 'IPC':r'ipc|indian penal code',
+ 'BNS':r'bns|bharatiya nyaya sanhita',
+ 'CrPC':r'crpc|code of criminal procedure',
+ 'BNSS':r'bnss|bharatiya nagarik(?:a)? suraksha sanhita',
+ 'CPC':r'cpc|code of civil procedure',
+ 'IEA':r'iea|indian evidence act|evidence act',
+ 'BSA':r'bsa|bharatiya sakshya adhiniyam',
+ 'ContractAct':r'indian contract act|contract act|ica',
+ 'TransferOfPropertyAct':r'transfer of property act|tpa',
+ 'NegotiableInstrumentsAct':r'negotiable instruments act|ni act',
+ 'LimitationAct':r'limitation act',
+ 'SpecificReliefAct':r'specific relief act',
+ 'ArbitrationAct':r'arbitration and conciliation act|arbitration act',
+ 'ITAct':r'information technology act|it act',
+ 'ConsumerProtectionAct':r'consumer protection act',
+ 'HinduMarriageAct':r'hindu marriage act|hma',
+ 'HinduSuccessionAct':r'hindu succession act',
+ 'POCSOAct':r'pocso(?: act)?',
+ 'NDPSAct':r'ndps(?: act)?',
+ 'CompaniesAct':r'companies act',
+ 'IBC':r'ibc|insolvency and bankruptcy code',
+ 'RTIAct':r'right to information act|rti act',
+}
+LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque dishonou?r)\b|कायदा|कलम|धारा|न्यायालय',re.I)
+FOLLOW=re.compile(r'\b(?:above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',re.I)
+NUMBER=r'([1-9][0-9]{0,2}[a-z]{0,3})(?![a-z0-9])'
+MARK=r'(?:sections?|sec\.?|articles?|art\.?)'
+PUBLIC_WHERE="""s.status='published' AND s.published_at IS NOT NULL
+ AND s.studio_metadata->>'kind'='public_index' AND s.source_type IN ('law','judgment')
+ AND EXISTS(SELECT 1 FROM jc_cloud.workspace_admins a WHERE a.user_id=s.created_by)"""
+SELECT="""SELECT s.id::text AS source_id,s.title AS filename,s.source_url,s.source_type,
+ k.chunk_no,k.locator AS source_reference,k.content
+ FROM jc_cloud.knowledge_chunks k JOIN jc_cloud.knowledge_sources s ON s.id=k.source_id WHERE """
+
+def official(url):
+    try:
+        u=urlsplit(url);h=u.hostname or ''
+        return (u.scheme=='https' and not u.username and not u.password and u.port in (None,443)
+                and (h.endswith('.gov.in') or h.endswith('.nic.in') or h in ('gov.in','nic.in')))
+    except (ValueError,TypeError,AttributeError):return False
+
+def act_names(q):
+    return [a for a,p in ACTS.items() if re.search(r'(?<!\w)(?:'+p+r')(?!\w)',q,re.I)]
+
+def exact_ref(q):
+    """One unambiguous Indian Act/article. Never turn a bare Section into a guess."""
+    acts=act_names(q)
+    refs=[]
+    for a in acts:
+        p=r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)'
+        for pat in (p+r'[ ,]*(?:(?:18|19|20)\d{2}\b[ ,]*)?(?:'+MARK+r'\s*)?'+NUMBER,
+                    MARK+r'\s*'+NUMBER+r'\s*(?:of\s+(?:the\s+)?)?'+p):
+            refs.extend((a,m.group(1).upper()) for m in re.finditer(pat,q,re.I))
+    explicit=[m.group(1).upper() for m in re.finditer(MARK+r'\s*'+NUMBER,q,re.I)]
+    if len(acts)==1:refs.extend((acts[0],n) for n in explicit)
+    elif not acts and re.search(r'\barticles?\s*'+NUMBER,q,re.I):
+        refs.extend(('Constitution',n) for n in explicit)
+    refs=list(dict.fromkeys(refs))
+    if len(refs)==1 and len(acts)<=1:return refs[0]
+    if refs or explicit:return False
+    return None
+
+def words(q):
+    for a in act_names(q):q=re.sub(r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)',' ',q,flags=re.I)
+    return list(dict.fromkeys(w.casefold() for w in re.findall(r'[^\W_]+',q,re.UNICODE)
+                              if 2<=len(w)<=60 and w.casefold() not in STOP))[:12]
+
+def question_context(question,history):
+    if history and FOLLOW.search(question) and not LEGAL.search(question):
+        for old in reversed(history):
+            if LEGAL.search(old['question']):return old['question']+' '+question
+    return question
+
+def clip(body,terms,exact=False):
+    if len(body)<=1800:return body
+    if exact:return body[:1800]+'…'
+    hits=[m.start() for w in terms for m in [re.search(r'(?<!\w)'+re.escape(w)+r'(?!\w)',body,re.I)] if m]
+    at=max(0,min(hits)-250) if hits else 0
+    return ('…' if at else '')+body[at:at+1800]+('…' if at+1800<len(body) else '')
+
+def search(c,question,mode='all'):
+    """Return source dictionaries with public source identity, not document IDs."""
+    ref=exact_ref(question) if mode!='judgment' else None
+    if ref is False:return []
+    terms=words(question)
+    params=[]
+    sql=SELECT+PUBLIC_WHERE
+    if ref:
+        act,number=ref
+        label='Article' if act=='Constitution' else 'Section'
+        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE %s ORDER BY k.chunk_no LIMIT 5"
+        params=[act+'.pdf',label+' '+number+' · PDF page %']
+    else:
+        if not terms:return []
+        # AND first: no arbitrary single-word matches to a multi-word question.
+        sql+=" AND k.locator LIKE 'PDF page %%' AND k.search_vector @@ plainto_tsquery('simple',%s)"
+        params=[' '.join(terms)]
+        if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
+        elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
+        acts=act_names(question)
+        if acts and mode!='judgment':
+            sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
+            params.append([a.lower()+'.pdf' for a in acts])
+        sql+=" ORDER BY ts_rank_cd(k.search_vector,plainto_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 8"
+        params.append(' '.join(terms))
+    c.execute(sql,tuple(params))
+    out=[]
+    for row in c.fetchall():
+        r=dict(row)
+        if not official(r['source_url']):continue
+        if r['source_type'] not in ('law','judgment'):continue
+        r['source_kind']='public_'+r.pop('source_type')
+        r['content']=clip(r['content'],terms,bool(ref))
+        match=re.search(r'PDF page (\d+)',r['source_reference'] or '')
+        r['page_no']=int(match.group(1)) if match else None
+        out.append(r)
+    return out
+
+def answer(question,sources):
+    if not sources:
+        if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
+        return 'No reliable matching passage was found in the approved public library. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
+    return ('Relevant public legal source excerpts:\n\n'+
+            '\n\n'.join(f"[S{i+1}] {s['filename']} — {s['source_reference']}\n{s['content']}" for i,s in enumerate(sources))+
+            '\n\nVerify the complete source, amendments, commencement date and case facts. Extracts are not a current legal opinion or a determination of liability.')

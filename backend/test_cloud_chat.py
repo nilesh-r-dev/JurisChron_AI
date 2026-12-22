@@ -33,6 +33,15 @@ class ChatTest(unittest.TestCase):
             with patch.object(chat,'db') as db:
                 self.assertEqual(self.c.post('/api/ollama-worker/claim',json={},headers={'Authorization':'Bearer '+'c'*64}).status_code,401)
                 db.assert_not_called()
+    def test_shared_search_requires_verified_session(self):
+        path='/api/member/shared/search'
+        self.assertEqual(self.c.post(path,json={'question':'Article 191'}).status_code,401)
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        with patch.object(chat,'db',return_value=fake_db(Cursor([]))),patch.object(chat.shared,'search',return_value=[]) as r:
+            result=self.c.post(path,json={'question':'Article 191','mode':'law'})
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json()['status'],'not_found')
+            self.assertEqual(r.call_args.args[1:],('Article 191','law'))
     def test_case_ownership_before_retrieval(self):
         self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
         with patch.object(chat,'db',return_value=fake_db(Cursor([None]))),patch.object(chat,'retrieve') as r:

@@ -1,0 +1,48 @@
+import unittest
+from backend import cloud_shared as shared
+
+class Cursor:
+    def __init__(self,rows=()):self.rows=rows;self.calls=[]
+    def execute(self,q,p):self.calls.append((q,p))
+    def fetchall(self):return self.rows
+
+def row(url='https://legislative.gov.in/fixture.pdf'):
+    return dict(source_id='test-id',filename='Constitution of India',source_url=url,source_type='law',
+                chunk_no=0,source_reference='Article 191 · PDF page 3',content='A synthetic fixture.')
+
+class SharedTests(unittest.TestCase):
+    def test_exact_reference(self):
+        for q,ref in [('What is Article 191?',('Constitution','191')),('IPC 201',('IPC','201')),('Section 302 IPC',('IPC','302')),('Section 201 of the Indian Penal Code',('IPC','201'))]:
+            self.assertEqual(shared.exact_ref(q),ref,q)
+        self.assertIs(shared.exact_ref('Section 99'),False)
+        self.assertIs(shared.exact_ref('Article 21 and Article 191'),False)
+    def test_filter_and_citation(self):
+        c=Cursor([row(),row('https://evil.test')])
+        s=shared.search(c,'Article 191')
+        self.assertEqual(len(s),1)
+        self.assertEqual(s[0]['page_no'],3)
+        self.assertEqual(s[0]['source_kind'],'public_law')
+        self.assertNotIn('document_id',s[0])
+        sql,args=c.calls[0]
+        self.assertIn("s.status='published'",sql)
+        self.assertIn("s.published_at IS NOT NULL",sql)
+        self.assertIn("workspace_admins",sql)
+        self.assertIn("studio_metadata->>'kind'='public_index'",sql)
+        self.assertNotIn("document_chunks",sql)
+        self.assertEqual(args,('Constitution.pdf','Article 191 · PDF page %'))
+    def test_no_guessed_section(self):
+        c=Cursor([row()])
+        self.assertEqual(shared.search(c,'Section 99'),[])
+        self.assertFalse(c.calls)
+    def test_judgment_mode(self):
+        c=Cursor()
+        shared.search(c,'cheque dishonour','judgment')
+        self.assertIn('judgment',c.calls[0][1])
+    def test_followup(self):
+        self.assertIn('Article 191',shared.question_context('explain in simple way',[{'question':'What is Article 191?'}]))
+    def test_fallback(self):
+        c=Cursor([row()])
+        a=shared.answer('Article 191',shared.search(c,'Article 191'))
+        self.assertIn('[S1]',a)
+        self.assertIn('amendments',a)
+if __name__=='__main__':unittest.main()

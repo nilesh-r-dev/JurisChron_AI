@@ -15,6 +15,7 @@ from backend.cloud_auth import verified_identity, clean_response
 from backend.cloud_retrieval import verified_session_id
 from backend.cloud_schema import connect_database
 from backend.cloud_workspace import rpc
+from backend import cloud_shared as shared
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -30,6 +31,9 @@ class CreateSession(Input):
 class ChatInput(Input):
     question:str=Field(min_length=1,max_length=2000)
     use_ollama:StrictBool=False
+class SharedSearchInput(Input):
+    question:str=Field(min_length=2,max_length=500)
+    mode:str=Field(default="all",pattern="^(all|law|judgment)$")
 class FeedbackInput(Input):
     rating:str=Field(pattern='^(up|down)$')
     reason:str=Field(default='',max_length=200)
@@ -98,6 +102,8 @@ def previous(c,uid,sid,limit=4):
     return list(reversed(c.fetchall()))
 
 def fallback(question,sources,mode):
+    if sources and all(x.get('source_kind') in ('public_law','public_judgment') for x in sources):
+        return shared.answer(question,sources)
     if sources:
         intro={'offline':'Ollama is offline. These passages are directly retrieved from your selected case.',
                'failed':'Ollama could not produce a source-linked answer. These passages are directly retrieved from your selected case.',
@@ -132,6 +138,13 @@ def expire(c,uid=None):
     for t in c.fetchall():
         c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s WHERE owner_id=%s AND id=%s",
                   ('retrieved' if t['sources'] else 'unavailable',fallback(t['question'],t['sources'],'offline'),t['owner_id'],t['id']))
+
+@router.post('/shared/search')
+def shared_search(payload:SharedSearchInput,identity=Depends(verified_identity)):
+    with db(identity) as c:
+        sources=shared.search(c,payload.question,payload.mode)
+    return clean_response({'status':'retrieved' if sources else 'not_found',
+                           'answer':shared.answer(payload.question,sources),'sources':sources})
 
 @router.get('/chat/status')
 def chat_status(identity=Depends(verified_identity)):
@@ -178,10 +191,13 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     with db(identity) as c:
         s=session(c,uid,sid)
         history=previous(c,uid,sid)
-    sources=retrieve(token,s['case_id'],payload.question,history)
+        query=shared.question_context(payload.question,history)
+        legal_general=not s['case_id'] and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
+        public_sources=shared.search(c,query) if legal_general else []
+    sources=retrieve(token,s['case_id'],payload.question,history) if s['case_id'] else public_sources
     # Never send a case-specific question to the model without retrieved evidence.
     # A member explicitly consents to laptop processing for each outbound turn.
-    want_model=payload.use_ollama and worker_online() and (not s['case_id'] or bool(sources))
+    want_model=payload.use_ollama and worker_online() and (not s['case_id'] or bool(sources)) and (not legal_general or bool(sources))
     with db(identity) as c:
         lock(c); s=session(c,uid,sid,True); expire(c,uid)
         c.execute("SELECT count(*) AS n,coalesce(max(seq),0) AS latest FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s",(uid,sid))
@@ -203,7 +219,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
             answer=fallback(payload.question,sources,mode)
             if not sources and s['case_id']:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
-            if not sources and not s['case_id'] and status!='ok':answer='A generated answer requires the Ollama worker and your permission. Open a case to retrieve document passages without the model.'
+            if not sources and legal_general:
+                status,answer='not_found',shared.answer(query,[])
+            elif not sources and not s['case_id'] and status!='ok':answer='A generated answer requires the Ollama worker and your permission. Open Legal Research for public sources or select a case for private document retrieval.'
         c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
         (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))
@@ -253,7 +271,7 @@ def claim():
         history=[{'question':x['question'][:600],'answer':x['answer'][:900]} for x in reversed(c.fetchall())]
     _last_worker=time.monotonic()
     return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':job['case_id'] is not None,
-      'sources':[{'ref':f'S{i+1}','content':x['content']} for i,x in enumerate(job['sources'])],'history':history}})
+      'sources':[{'ref':f'S{i+1}','content':x['content'],'source_kind':x.get('source_kind','private_case'),'title':x.get('filename',''),'locator':x.get('source_reference','')} for i,x in enumerate(job['sources'])],'history':history}})
 
 def checked_answer(answer,sources,question,failed):
     if failed or not answer.strip() or len(answer)>10000:
