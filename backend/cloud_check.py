@@ -16,6 +16,8 @@ from backend.cloud_retrieval_schema import migrate_retrieval,verify_retrieval
 from backend.cloud_retrieval import router as retrieval_router
 from backend.cloud_chat import router as chat_router, worker_router, worker_configured
 
+from backend.cloud_original import router as original_router
+
 LOG = logging.getLogger("jurischron.cloud")
 _LOCK = threading.Lock()
 _last_check = float("-inf")
@@ -90,6 +92,7 @@ app.include_router(workspace_router)
 app.include_router(retrieval_router)
 app.include_router(chat_router)
 app.include_router(worker_router)
+app.include_router(original_router)
 
 
 def ready():
