@@ -2,7 +2,7 @@ import { idPath, validateFile } from './client.js'
 const root='/api/member'
 export const shapeSession=s=>({...s,session_id:s.id})
 export const shapeCase=c=>({...c,case_id:c.id,case_number:c.title,page_count:null})
-export const shapeSource=(s,i)=>({...s,citation_id:'S'+(i+1),text:s.content,source_reference:(s.page_no?'PDF page '+s.page_no+' · ':'')+'Passage '+(s.chunk_no+1)})
+export const shapeSource=(s,i)=>({...s,citation_id:s.citation_id||'S'+(i+1),text:s.content??s.text??'',source_reference:s.source_reference||(s.page_no?'PDF page '+s.page_no+' · ':'')+'Passage '+(s.chunk_no+1)})
 export const shapeTurn=t=>({...t,cloud:true,member_turn_id:['queued','running'].includes(t.status)?null:t.id,answer:['queued','running'].includes(t.status)?'Waiting for your Ollama worker…':t.answer,sources:(t.sources||[]).map(shapeSource)})
 export const shapeMessage=t=>({question:t.question,answer:shapeTurn(t).answer,response:shapeTurn(t)})
 export async function downloadBlob(api,path,filename){
