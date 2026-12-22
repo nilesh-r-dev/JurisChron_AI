@@ -45,3 +45,15 @@ test('Learning Studio adapter uses explicit authenticated routes', async()=>{
  await assert.rejects(api('/learning/documents/'+id+'/passages?offset=-1'),/Invalid/)
  await assert.rejects(api('/learning/website-import','POST',{url:'https://example.test'}),/not connected/)
 })
+
+test('public library search uses the authenticated shared route and keeps source links',async()=>{
+ const calls=[];const api=originalAdapter(async(path,opts)=>{calls.push([path,opts]);return {status:'retrieved',sources:[{source_id:id,source_kind:'public_law',chunk_no:0,content:'Fixture',source_reference:'Article 191 · PDF page 3',source_url:'https://legislative.gov.in/fixture.pdf'}]}})
+ const result=await api('/shared-search','POST',{question:'Article 191',mode:'law'})
+ assert.equal(calls[0][0],'/api/member/shared/search')
+ assert.equal(calls[0][1].json.mode,'law')
+ assert.equal(result.sources[0].source_kind,'public_law')
+ assert.equal(result.sources[0].source_url,'https://legislative.gov.in/fixture.pdf')
+ assert.equal(result.sources[0].text,'Fixture')
+ assert.equal(result.sources[0].source_reference,'Article 191 · PDF page 3')
+ assert.equal(result.sources[0].document_id,undefined)
+})
