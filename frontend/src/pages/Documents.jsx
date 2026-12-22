@@ -84,7 +84,7 @@ function Documents({ ui }) {
 
         <div>
           <h1>Documents</h1>
-          <p>{member?"Inspect extracted passages from your private PDF, DOCX and text documents. OCR is not available for members.":"Inspect extracted PDF pages, OCR text and document records."}</p>
+          <p>{member?"Inspect extracted passages from your private PDF, DOCX and text documents. Cloud OCR is not yet available.":"Inspect extracted PDF pages, OCR text and document records."}</p>
         </div>
 
         <input
@@ -92,7 +92,7 @@ function Documents({ ui }) {
           hidden
           type="file"
           multiple
-          accept={member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.png,.jpg,.jpeg'}
+          accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.png,.jpg,.jpeg'}
           onChange={event => {
 
             const files = Array.from(event.target.files);
@@ -277,3 +277,4 @@ function Documents({ ui }) {
 }
 
 export default function DocumentsWithMemberTools(props){const member=useMemberWorkspace();const [revision,setRevision]=useMemberPageRevision(0);return <>{member&&<MemberDocumentManager ui={props.ui} legacyRecords={true} onChanged={()=>setRevision(v=>v+1)}/>}<Documents key={revision} {...props}/></>;}
+

@@ -60,7 +60,7 @@ export default function Dashboard({ ui }) {
 
         <div>
           <h1>Your legal workspace</h1>
-          <p>Live statistics from your local backend.</p>
+          <p>Live statistics from your private workspace.</p>
         </div>
 
         <button
@@ -121,3 +121,4 @@ export default function Dashboard({ ui }) {
     </section>
   );
 }
+

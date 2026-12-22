@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
+import OriginalWorkspace from './OriginalContext.jsx'
 import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
@@ -195,5 +196,5 @@ export default function App(){
   if(recovery||!session)return <Login key={recovery?'recovery':'login'} client={client} session={session} recovery={recovery} callbackError={authNotice} leaveRecovery={()=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('')}}/>
   if(profileError||!user||user.id!==uid)return <Shell><Heading title={profileError?'Account verification needed':'Opening your workspace…'} subtitle={profileError||'Checking your verified account and private workspace.'}/>{profileError&&<button className="jc-auth-button jc-primary" onClick={()=>setProfileRetry(n=>n+1)}>Retry <RefreshCw size={18}/></button>}<button className="jc-text-button jc-back" onClick={logout}>Sign out</button></Shell>
   if(!user.profile||editing)return <Profile key={uid} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
-  return <Workspace key={uid} client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/>
+  return <OriginalWorkspace key={uid} client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/>
 }

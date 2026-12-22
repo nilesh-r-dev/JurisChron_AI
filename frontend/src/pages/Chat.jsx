@@ -93,7 +93,7 @@ export default function Chat() {
               {examples.map(question => (
                 <button
                   key={question}
-                  disabled={ui.busy}
+                  disabled={ui.busy || ui.waiting}
                   onClick={() => ui.send(question)}
                 >
                   {question}
@@ -132,9 +132,10 @@ export default function Chat() {
 
           <textarea
             aria-label="Your question"
+            maxLength={ui.cloud?2000:undefined}
             placeholder="Ask anything..."
             value={ui.question}
-            disabled={ui.busy}
+            disabled={ui.busy||ui.waiting}
             onChange={event =>
               ui.setQuestion(event.target.value)
             }
@@ -165,7 +166,7 @@ export default function Chat() {
               multiple
               hidden
               ref={files}
-              accept={member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
+              accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
               onChange={event => {
                 const selected = Array.from(event.target.files);
                 event.target.value = "";
@@ -187,7 +188,7 @@ export default function Chat() {
 
             <button
               className="primary send"
-              disabled={ui.busy || !ui.question.trim()}
+              disabled={ui.busy || ui.waiting || !ui.question.trim()}
               aria-label="Send question"
             >
               <Send size={18} />
@@ -195,10 +196,11 @@ export default function Chat() {
 
           </div>
 
+        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent} disabled={ui.busy||ui.waiting} onChange={e=>ui.setConsent(e.target.checked)}/> Allow this question, sample excerpts and recent chat history to be processed on the operator’s Ollama laptop.</label>}
         </form>
 
         <small>
-          AI-assisted research. Verify important facts
+          {ui.cloud&&(ui.workerOnline?"Ollama worker connected. ":"Ollama worker offline or not configured. ")}AI-assisted research. Verify important facts
           and legal sources.
         </small>
 
@@ -206,3 +208,4 @@ export default function Chat() {
     </>
   );
 }
+

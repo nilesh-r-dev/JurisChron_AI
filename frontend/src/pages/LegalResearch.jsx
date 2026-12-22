@@ -21,9 +21,10 @@ function safeLink(value) {
 
 }
 
-export default function LegalResearch() {
+export default function LegalResearch({ui}) {
   const api=useWorkspaceApi(), member=useMemberWorkspace();
 
+  const [caseId,setCaseId]=useState(ui?.caseId||"");
   const [mode, setMode] = useState("law");
   const [question, setQuestion] = useState("");
   const [result, setResult] = useState(null);
@@ -42,7 +43,7 @@ export default function LegalResearch() {
 
     try {
 
-      const response = mode === "judgments"
+      const response = ui?.cloud ? await api("/cloud-search/"+encodeURIComponent(caseId),"POST",{question:question.trim()}) : mode === "judgments"
 
         ? await api("/judgments/search", "POST", {
             query: question.trim(),
@@ -75,7 +76,7 @@ export default function LegalResearch() {
       <h1>Legal Research</h1>
 
       <p>
-        Research Indian statutes and judgments from the local library.
+        {ui?.cloud?"Search your own indexed case documents. The shared statutes and judgments library has not been migrated.":"Research Indian statutes and judgments from the local library."}
         Verify amendments, dates and applicability.
       </p>
 
@@ -83,7 +84,7 @@ export default function LegalResearch() {
 
         <div className="research-controls">
 
-          <select
+          {ui?.cloud?<select aria-label="Select case" disabled={busy} value={caseId} onChange={e=>{setCaseId(e.target.value);setResult(null)}}><option value="">Select a case</option>{ui.cases.map(c=><option key={c.case_id} value={c.case_id}>{c.case_number}</option>)}</select>:<select
             aria-label="Research type"
             value={mode}
             disabled={busy}
@@ -99,12 +100,13 @@ export default function LegalResearch() {
 
             <option value="judgments">{member?"Search case documents":"Similar judgments"}</option>
 
-          </select>
+          </select>}
 
         </div>
 
         <textarea
           aria-label="Research question"
+          maxLength={ui?.cloud?500:undefined}
           placeholder="Example: Constitution Article 21"
           value={question}
           disabled={busy}
@@ -113,7 +115,7 @@ export default function LegalResearch() {
 
         <button
           className="primary"
-          disabled={busy || !question.trim()}
+          disabled={busy || !question.trim() || (ui?.cloud&&!caseId)}
         >
           {busy ? "Researching..." : "Research"}
         </button>
@@ -217,3 +219,4 @@ export default function LegalResearch() {
     </section>
   );
 }
+

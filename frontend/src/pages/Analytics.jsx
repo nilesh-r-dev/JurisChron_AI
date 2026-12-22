@@ -78,6 +78,7 @@ export default function Analytics() {
 
       <div className="dashboard-panel">
 
+        {metrics?.feedback_counts&&<><h2>Private feedback</h2>{Object.entries(metrics.feedback_counts).map(([rating,count])=><div className="service-row" key={rating}><span>{rating==="up"?"Helpful":"Unhelpful"}</span><strong>{count}</strong></div>)}</>}
         <h2>HTTP Performance</h2>
 
         <div className="table-wrap">
@@ -185,3 +186,4 @@ export default function Analytics() {
     </section>
   );
 }
+

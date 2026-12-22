@@ -22,7 +22,7 @@ export default function Cases({ ui }) {
           type="file"
           multiple
           hidden
-          accept={member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
+          accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
           onChange={event => {
             const files = Array.from(event.target.files);
             event.target.value = "";
@@ -81,3 +81,4 @@ export default function Cases({ ui }) {
     </section>
   );
 }
+

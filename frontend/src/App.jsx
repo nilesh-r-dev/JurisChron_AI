@@ -18,6 +18,7 @@ import {
 } from "react-router-dom";
 
 import { useWorkspaceApi, useMemberWorkspace } from "./hooks/useWorkspaceApi";
+import { useWorkspaceAccount } from "./components/AuthGate";
 import MainLayout from "./layouts/MainLayout";
 
 const Chat = lazy(() => import("./pages/Chat"));
@@ -31,6 +32,10 @@ const Settings = lazy(() => import("./pages/Settings"));
 
 export default function App() {
   const api=useWorkspaceApi(), member=useMemberWorkspace();
+  const account=useWorkspaceAccount(), cloud=!!account?.cloud;
+  const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
+  const [consent,setConsent]=useState(false);
+  const [workerOnline,setWorkerOnline]=useState(null);
 
   const [sessions, setSessions] = useState([]);
   const [totalChats, setTotalChats] = useState(0);
@@ -67,6 +72,7 @@ export default function App() {
         api("/cases")
       ]);
 
+    if(cloud&&health.status==="fulfilled")setWorkerOnline(!!health.value?.worker_online);
     setOnline(
       health.status === "fulfilled" &&
       health.value?.status === "ok"
@@ -104,12 +110,12 @@ export default function App() {
     try {
       if (sessionId) {
         localStorage.setItem(
-          "jurischron.active.session",
+          storageKey,
           sessionId
         );
       } else {
         localStorage.removeItem(
-          "jurischron.active.session"
+          storageKey
         );
       }
     } catch (error) {
@@ -121,9 +127,9 @@ export default function App() {
     refresh();
     try {
       const saved = localStorage.getItem(
-        "jurischron.active.session"
+        storageKey
       );
-      if (saved) openChat(saved);
+      if (saved && location.pathname === "/") openChat(saved);
     } catch (error) {
       console.warn(error);
     }
@@ -150,6 +156,7 @@ export default function App() {
   }
 
   function newChat(id = "") {
+    setConsent(false);
     setVoiceContextRevision(v => v + 1);
 
     setActive(null);
@@ -164,6 +171,7 @@ export default function App() {
   }
 
   function openChat(id) {
+    setConsent(false);
 
     run(async () => {
 
@@ -182,15 +190,35 @@ export default function App() {
     });
   }
 
+  const waiting = cloud && messages.some(m=>["queued","running"].includes(m.response?.status));
+  useEffect(()=>{
+    if(!waiting||!active?.session_id)return;
+    let stopped=false,timer;
+    const tick=async()=>{
+      try{const d=await api("/chat/sessions/"+encodeURIComponent(active.session_id));if(!stopped)setMessages(d.messages||[])}
+      catch(e){if(!stopped)setError(e.message)}
+      if(!stopped)timer=setTimeout(tick,5000);
+    };
+    timer=setTimeout(tick,5000);
+    return()=>{stopped=true;clearTimeout(timer)};
+  },[waiting,active?.session_id,api]);
   function send(text) {
 
     const q = String(text || "").trim();
 
-    if (!q) return;
+    if (!q || waiting) return;
+    if(lock.current)return;
+    const useOllama=consent;setConsent(false);
 
     run(async () => {
 
       setPending("Thinking…");
+      if(cloud && /\b(?:generate|make|create|download|export)\b.*\b(?:pdf|report)\b/i.test(q)){
+        if(!caseId)throw Error("Select a case before generating a PDF report.");
+        await api("/cloud-report/"+encodeURIComponent(caseId));
+        setQuestion("");
+        return;
+      }
 
       let session = active;
 
@@ -210,7 +238,8 @@ export default function App() {
         "POST",
         {
           session_id: session.session_id,
-          question: q
+          question: q,
+          ...(cloud?{use_ollama:useOllama}:{})
         }
       );
 
@@ -262,6 +291,7 @@ export default function App() {
       newChat(result.case_id);
 
       await refresh();
+      if(result.index_warnings?.length)setError("Files stored; indexing needs review: "+result.index_warnings.join("; "));
     });
   }
 
@@ -320,10 +350,12 @@ export default function App() {
   "/timeline": "Timeline",
   "/legal-research": "Legal Research",
   "/analytics": "Analytics",
-  "/settings": "Settings"
+  "/settings": "Settings",
+  "/learning-studio": "Learning Studio"
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
+    cloud,consent,setConsent,workerOnline,waiting,
     voiceContextRevision,
     sessions,
     totalChats,
@@ -366,7 +398,7 @@ export default function App() {
       <Suspense fallback={<p className="page">Loading workspace...</p>}>
 
         <Routes>
-        <Route path="/learning-studio" element={member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
+        <Route path="/learning-studio" element={member?<section className="page"><h1>Learning Studio</h1><p>{cloud?"Learning Studio is not connected to cloud yet. The original owner-only module remains in the desktop project; no shared training material has been migrated.":"Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace."}</p></section>:<LearningStudio/>} />
 
           <Route
             path="/"
@@ -401,3 +433,4 @@ export default function App() {
 </ChatProvider>
   );
 }
+

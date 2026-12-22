@@ -1081,3 +1081,10 @@ select {
   border-radius: 18px;
   filter: drop-shadow(0 5px 12px rgba(0,0,0,.15));
 }
+
+
+.cloud-original-consent{font-size:12px;color:var(--muted);display:flex;align-items:flex-start;gap:8px;margin:8px 0}.cloud-original-consent input{width:16px;height:16px;flex:none}
+
+.cloud-original-notice{font-size:12px;color:var(--muted);padding:5px 16px;border-bottom:1px solid var(--line);flex-shrink:0}
+
+.cloud-original-doc-manager{margin:12px clamp(12px,3vw,30px) 0;max-height:35vh;overflow:auto;flex-shrink:0}

@@ -1,3 +1,5 @@
+import {useWorkspaceApi} from "../hooks/useWorkspaceApi";
+import {useState} from "react";
 import HybridFeedback from "./HybridFeedback";
 import ReactMarkdown from "./WorkspaceMarkdown";
 
@@ -54,6 +56,12 @@ function safeUrl(url) {
 export default function ChatMessage({ message }) {
 
   const data = message.response || message;
+  const api=useWorkspaceApi(),[downloadError,setDownloadError]=useState("");
+  async function download(source){
+    setDownloadError("");
+    try{await api("/cloud-download/"+encodeURIComponent(source.document_id),"GET",{filename:source.filename});}
+    catch(e){setDownloadError(e.message);}
+  }
 
 
 
@@ -143,6 +151,7 @@ export default function ChatMessage({ message }) {
 
 
 
+        {data.cloud&&data.status==="draft"&&<small>AI draft. Verify all claims and source excerpts; no independent legal verification.</small>}
         {sources.length > 0 && (
 
           <details className="sources">
@@ -189,7 +198,8 @@ export default function ChatMessage({ message }) {
 
 
 
-                {source.source_url && (
+                {data.cloud&&source.document_id&&<button type="button" className="outline" onClick={()=>download(source)}>Download source</button>}
+                {(!data.cloud&&source.source_url) && (
 
                   <a
 
@@ -248,10 +258,12 @@ export default function ChatMessage({ message }) {
         </details>
       }
 
+    {downloadError&&<small role="alert">{downloadError}</small>}
     <HybridFeedback message={message}/>
   </article>
 
   );
 
 }
+
 
