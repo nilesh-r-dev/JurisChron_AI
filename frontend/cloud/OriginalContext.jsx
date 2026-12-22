@@ -1,4 +1,4 @@
-import { createContext,useContext,useMemo,useCallback } from 'react'
+import { createContext,useContext,useMemo,useCallback,useState,useEffect } from 'react'
 import { LogOut } from 'lucide-react'
 import { BrowserRouter } from 'react-router-dom'
 import { ThemeProvider } from '../src/context/ThemeContext'
@@ -16,5 +16,7 @@ export function AccountControl(){
 export default function OriginalWorkspace({client,user,onEdit,onLogout}){
   const raw=useCallback(async(path,opts={})=>request(path,{...opts,session:await currentSession(client,user.id)}),[client,user.id])
   const api=useMemo(()=>originalAdapter(raw),[raw])
-  return <ThemeProvider><BrowserRouter><Context.Provider value={{user:{...user,role:'member',cloud:true},api,onEdit,onLogout}}><OriginalApp/></Context.Provider></BrowserRouter></ThemeProvider>
+  const [learningOwner,setLearningOwner]=useState(null)
+  useEffect(()=>{let alive=true;raw('/api/learning/access').then(r=>{if(alive)setLearningOwner(r.owner===true)}).catch(()=>{});return()=>{alive=false}},[raw])
+  return <ThemeProvider><BrowserRouter><Context.Provider value={{user:{...user,role:'member',cloud:true,learningOwner},api,onEdit,onLogout}}><OriginalApp/></Context.Provider></BrowserRouter></ThemeProvider>
 }
