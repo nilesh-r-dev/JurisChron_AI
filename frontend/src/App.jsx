@@ -34,7 +34,12 @@ export default function App() {
   const api=useWorkspaceApi(), member=useMemberWorkspace();
   const account=useWorkspaceAccount(), cloud=!!account?.cloud;
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
-  const [consent,setConsent]=useState(false);
+  const [consent,setConsent]=useState(null);
+  function enableAI() {
+    const allowed=window.confirm("Enable AI answers for this signed-in session? Your questions, relevant document excerpts and recent chat history will be sent to the service owner’s laptop for Ollama processing. You can turn AI answers off at any time. Choose Cancel to use source search only.");
+    setConsent(allowed);
+    return allowed;
+  }
   const [workerOnline,setWorkerOnline]=useState(null);
 
   const [sessions, setSessions] = useState([]);
@@ -156,7 +161,6 @@ export default function App() {
   }
 
   function newChat(id = "") {
-    setConsent(false);
     setVoiceContextRevision(v => v + 1);
 
     setActive(null);
@@ -171,7 +175,6 @@ export default function App() {
   }
 
   function openChat(id) {
-    setConsent(false);
 
     run(async () => {
 
@@ -208,12 +211,13 @@ export default function App() {
 
     if (!q || waiting) return;
     if(lock.current)return;
-    const useOllama=consent;setConsent(false);
+    const isReport=cloud && /\b(?:generate|make|create|download|export)\b.*\b(?:pdf|report)\b/i.test(q);
+    const useOllama=cloud&&!isReport&&(consent===null?enableAI():consent===true);
 
     run(async () => {
 
       setPending("Thinking…");
-      if(cloud && /\b(?:generate|make|create|download|export)\b.*\b(?:pdf|report)\b/i.test(q)){
+      if(isReport){
         if(!caseId)throw Error("Select a case before generating a PDF report.");
         await api("/cloud-report/"+encodeURIComponent(caseId));
         setQuestion("");
@@ -355,7 +359,7 @@ export default function App() {
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
-    cloud,learningOwner:account?.learningOwner,consent,setConsent,workerOnline,waiting,
+    cloud,learningOwner:account?.learningOwner,consent,setConsent,enableAI,workerOnline,waiting,
     voiceContextRevision,
     sessions,
     totalChats,
