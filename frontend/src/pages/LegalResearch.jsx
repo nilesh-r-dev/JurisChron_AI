@@ -43,7 +43,7 @@ export default function LegalResearch({ui}) {
 
     try {
 
-      const response = ui?.cloud ? await api("/cloud-search/"+encodeURIComponent(caseId),"POST",{question:question.trim()}) : mode === "judgments"
+      const response = ui?.cloud ? (mode==="case" ? await api("/cloud-search/"+encodeURIComponent(caseId),"POST",{question:question.trim()}) : await api("/shared-search","POST",{question:question.trim(),mode:mode==="judgments"?"judgment":mode==="law"?"law":"all"})) : mode === "judgments"
 
         ? await api("/judgments/search", "POST", {
             query: question.trim(),
@@ -76,7 +76,7 @@ export default function LegalResearch({ui}) {
       <h1>Legal Research</h1>
 
       <p>
-        {ui?.cloud?"Search your own indexed case documents. The shared statutes and judgments library has not been migrated.":"Research Indian statutes and judgments from the local library."}
+        {ui?.cloud?"Search approved Indian statutes and court judgments, or your own indexed case documents. ":"Research Indian statutes and judgments from the local library."}
         Verify amendments, dates and applicability.
       </p>
 
@@ -84,7 +84,9 @@ export default function LegalResearch({ui}) {
 
         <div className="research-controls">
 
-          {ui?.cloud?<select aria-label="Select case" disabled={busy} value={caseId} onChange={e=>{setCaseId(e.target.value);setResult(null)}}><option value="">Select a case</option>{ui.cases.map(c=><option key={c.case_id} value={c.case_id}>{c.case_number}</option>)}</select>:<select
+          {ui?.cloud?<><select aria-label="Research type" disabled={busy} value={mode} onChange={e=>{setMode(e.target.value);setResult(null)}}>
+            <option value="law">Statutory sources</option><option value="judgments">Judgments</option><option value="all">All public sources</option><option value="case">My case documents</option>
+          </select>{mode==="case"&&<select aria-label="Select case" disabled={busy} value={caseId} onChange={e=>{setCaseId(e.target.value);setResult(null)}}><option value="">Select a case</option>{ui.cases.map(c=><option key={c.case_id} value={c.case_id}>{c.case_number}</option>)}</select>}</>:<select
             aria-label="Research type"
             value={mode}
             disabled={busy}
@@ -115,7 +117,7 @@ export default function LegalResearch({ui}) {
 
         <button
           className="primary"
-          disabled={busy || !question.trim() || (ui?.cloud&&!caseId)}
+          disabled={busy || !question.trim() || (ui?.cloud&&mode==="case"&&!caseId)}
         >
           {busy ? "Researching..." : "Research"}
         </button>
