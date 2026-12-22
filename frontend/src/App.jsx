@@ -355,7 +355,7 @@ export default function App() {
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
-    cloud,consent,setConsent,workerOnline,waiting,
+    cloud,learningOwner:account?.learningOwner,consent,setConsent,workerOnline,waiting,
     voiceContextRevision,
     sessions,
     totalChats,
@@ -398,7 +398,7 @@ export default function App() {
       <Suspense fallback={<p className="page">Loading workspace...</p>}>
 
         <Routes>
-        <Route path="/learning-studio" element={member?<section className="page"><h1>Learning Studio</h1><p>{cloud?"Learning Studio is not connected to cloud yet. The original owner-only module remains in the desktop project; no shared training material has been migrated.":"Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace."}</p></section>:<LearningStudio/>} />
+        <Route path="/learning-studio" element={cloud && account?.learningOwner!==false?<LearningStudio cloudApi={api}/>:member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
 
           <Route
             path="/"
