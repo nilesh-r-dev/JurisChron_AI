@@ -42,7 +42,7 @@ export default function Sidebar({
       {showLearning&&<NavLink to="/learning-studio">Learning Studio</NavLink>}
         <NavLink to="/" end>
           <MessageSquare size={18} />
-          AI Assistant
+          JurisChron AI
         </NavLink>
 
         <NavLink to="/cases">

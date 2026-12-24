@@ -107,9 +107,9 @@ export default function ChatMessage({ message }) {
 
           <Scale size={19} />
 
-          <strong>Assistant</strong>
+          <strong>JurisChron AI</strong>
 
-          <small>{data.status}</small>
+          {data.status && !["queued", "running"].includes(data.status) && <small>{data.status}</small>}
 
         </div>
 
