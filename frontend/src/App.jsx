@@ -36,7 +36,7 @@ export default function App() {
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
   const [consent,setConsent]=useState(null);
   function enableAI() {
-    const allowed=window.confirm("Enable AI answers for this signed-in session? Your questions, relevant document excerpts and recent chat history will be sent to the service owner’s laptop for Ollama processing. You can turn AI answers off at any time. Choose Cancel to use source search only.");
+    const allowed=window.confirm("Enable AI answers for this signed-in session? Your questions, relevant document excerpts and recent chat history will be sent to the service owner’s laptop for JurisChron AI processing. You can turn AI answers off at any time. Choose Cancel to use source search only.");
     setConsent(allowed);
     return allowed;
   }

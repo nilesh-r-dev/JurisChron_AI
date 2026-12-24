@@ -74,7 +74,9 @@ def main():
             print('Processing question...')
             result={'turn_id':job['turn_id'],'lease':job['lease'],'answer':'','failed':False}
             try: result['answer']=generate(job,model)
-            except Exception:result['failed']=True
+            except Exception as exc:
+                result['failed']=True
+                print('Generation failed:', type(exc).__name__, flush=True)
             call(SERVER+'/complete',result,token,timeout=30)
             print('Response saved.' if not result['failed'] else 'Model unavailable; retrieval fallback saved.')
         except HTTPError as e:

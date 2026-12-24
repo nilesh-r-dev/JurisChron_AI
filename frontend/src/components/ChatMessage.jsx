@@ -109,7 +109,7 @@ export default function ChatMessage({ message }) {
 
           <strong>JurisChron AI</strong>
 
-          {data.status && !["queued", "running"].includes(data.status) && <small>{data.status}</small>}
+          {data.status === "unavailable" && <small>Temporarily unavailable</small>}
 
         </div>
 

@@ -105,14 +105,14 @@ def fallback(question,sources,mode):
     if sources and all(x.get('source_kind') in ('public_law','public_judgment') for x in sources):
         return shared.answer(question,sources)
     if sources:
-        intro={'offline':'Ollama is offline. These passages are directly retrieved from your selected case.',
-               'failed':'Ollama could not produce a source-linked answer. These passages are directly retrieved from your selected case.',
+        intro={'offline':'AI service is temporarily unavailable. These passages are directly retrieved from your selected case.',
+               'failed':'JurisChron AI could not generate a source-linked answer. These passages are directly retrieved from your selected case.',
                'retrieved':'These are relevant passages from your selected case.'}.get(mode,'Retrieved case passages.')
         return intro+'\n\n'+'\n\n'.join(f"[S{i+1}] {x['content']}" for i,x in enumerate(sources))+'\n\nThese excerpts do not establish a court finding. Review the original records.'
     if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',question,re.I):
         return 'Hello! How can I help you today?'
     return ('No relevant indexed case passage was found. Try a specific keyword or index the document.' if mode=='retrieved'
-            else 'Ollama is not available for this question. Start the private worker to get a generated answer, or select a case to retrieve document excerpts.')
+            else 'AI generation is temporarily unavailable. Please try again or search your case documents.')
 
 def retrieve(token,case_id,question,history):
     if not case_id:return []
@@ -124,9 +124,6 @@ def retrieve(token,case_id,question,history):
     else:query=question[:500]
     r=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':query,'p_overview':broad})
     sources=r.get('sources',[]) if isinstance(r,dict) else []
-    if not sources and follow:
-        r=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':'','p_overview':True})
-        sources=r.get('sources',[]) if isinstance(r,dict) else []
     return sources[:8]
 
 def expire(c,uid=None):
@@ -185,6 +182,43 @@ def session_detail(sid:UUID,identity=Depends(verified_identity)):
         turns=[serialize(t) for t in c.fetchall()]
     return clean_response({'session':s,'turns':turns,'worker_online':worker_online()})
 
+
+def use_case_context(question, case_id):
+    if not case_id:
+        return False
+
+    if re.search(
+        r"\b(?:my case|this case|uploaded|my documents?|"
+        r"this document|case documents?|dossier|"
+        r"petitioner|respondent|case summary|case timeline)\b",
+        question, re.I
+    ):
+        return True
+
+    if re.search(
+        r"\b(?:traffic rules?|road safety|driving rules?|"
+        r"constitution|article\s+\d+|section\s+\d+|"
+        r"motor vehicles act|case law|precedents?)\b",
+        question, re.I
+    ):
+        return False
+
+    if re.match(
+        r"\s*(?:what (?:is|are)|define|explain|"
+        r"generate|write|create|how to|difference between)\s+",
+        question, re.I
+    ):
+        if not re.search(
+            r"\b(?:evidence|invoice|payment|hearing|"
+            r"judgment|parties|contract|document|"
+            r"allegations?|claim|dispute)\b",
+            question, re.I
+        ):
+            return False
+
+    return True
+
+
 @router.post('/chat/sessions/{sid}/turns')
 def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     token,uid,_=identity
@@ -192,12 +226,13 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         s=session(c,uid,sid)
         history=previous(c,uid,sid)
         query=shared.question_context(payload.question,history)
-        legal_general=not s['case_id'] and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
+        case_context=use_case_context(payload.question,s['case_id'])
+        legal_general=not case_context and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
         public_sources=shared.search(c,query) if legal_general else []
-    sources=retrieve(token,s['case_id'],payload.question,history) if s['case_id'] else public_sources
+    sources=retrieve(token,s['case_id'],payload.question,history) if case_context else public_sources
     # Never send a case-specific question to the model without retrieved evidence.
     # A member explicitly consents to laptop processing for each outbound turn.
-    want_model=payload.use_ollama and worker_online() and (not s['case_id'] or bool(sources)) and (not legal_general or bool(sources))
+    want_model=payload.use_ollama and worker_online() and (not case_context or bool(sources)) and (not legal_general or bool(sources))
     with db(identity) as c:
         lock(c); s=session(c,uid,sid,True); expire(c,uid)
         c.execute("SELECT count(*) AS n,coalesce(max(seq),0) AS latest FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s",(uid,sid))
@@ -218,10 +253,10 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         else:
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
             answer=fallback(payload.question,sources,mode)
-            if not sources and s['case_id']:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
+            if not sources and case_context:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(query,[])
-            elif not sources and not s['case_id'] and status!='ok':answer='A generated answer requires the Ollama worker and your permission. Open Legal Research for public sources or select a case for private document retrieval.'
+            elif not sources and not case_context and status!='ok':answer='Enable AI answers to generate a response. Open Legal Research for public sources or select a case for private document retrieval.'
         c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
         (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))
@@ -270,8 +305,8 @@ def claim():
           AND status NOT LIKE 'running:%%' AND status<>'queued' ORDER BY seq DESC LIMIT 4""",(job['owner_id'],job['session_id'],job['seq']))
         history=[{'question':x['question'][:600],'answer':x['answer'][:900]} for x in reversed(c.fetchall())]
     _last_worker=time.monotonic()
-    return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':job['case_id'] is not None,
-      'sources':[{'ref':f'S{i+1}','content':x['content'],'source_kind':x.get('source_kind','private_case'),'title':x.get('filename',''),'locator':x.get('source_reference','')} for i,x in enumerate(job['sources'])],'history':history}})
+    return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':bool(job['case_id'] and any(x.get('source_kind','private_case')=='private_case' for x in job['sources'])),
+      'sources':[{'ref':f'S{i+1}','content':x['content'],'source_kind':x.get('source_kind','private_case'),'title':x.get('filename',''),'locator':x.get('source_reference','')} for i,x in enumerate(job['sources'])],'history':history if not job['case_id'] or any(x.get('source_kind','private_case')=='private_case' for x in job['sources']) else []}})
 
 def checked_answer(answer,sources,question,failed):
     if failed or not answer.strip() or len(answer)>10000:
