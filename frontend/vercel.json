@@ -10,7 +10,7 @@
       "destination": "https://jurischron-ai-backend.onrender.com/api/:path*"
     },
     {
-      "source": "/((?!api/|assets/).*)",
+      "source": "/((?!api/|assets/|favicon\\.svg$|icons\\.svg$).*)",
       "destination": "/index.html"
     }
   ],

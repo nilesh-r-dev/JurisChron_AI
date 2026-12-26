@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath, URL } from 'node:url'
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
+  publicDir: fileURLToPath(new URL('../public', import.meta.url)),
   plugins: [{name:'original-cloud-bindings',enforce:'pre',resolveId(source, importer){
     if(!importer||!importer.includes('/src/'))return null
     if(/(?:^|\/)useWorkspaceApi(?:\.js)?$/.test(source)||/(?:^|\/)AuthGate(?:\.jsx)?$/.test(source))return fileURLToPath(new URL('./OriginalContext.jsx',import.meta.url))

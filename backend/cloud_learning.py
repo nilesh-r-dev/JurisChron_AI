@@ -25,6 +25,9 @@ MAX_BYTES=4*1024*1024
 MAX_ITEMS=500
 MAX_DB=300*1024**2
 LOCK=536198249
+# SHA-256 of the designated owner's normalized verified email. Keep the
+# address out of the client bundle; existing administrator membership is also required.
+OWNER_EMAIL_SHA256="aff52f9f7db10adeb8235361bda5eddb9ee01c5076047dff9478696cf0700a74"
 MEDIA={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
        '.txt':'text/plain','.md':'text/plain','.csv':'text/plain'}
 STOP=set('what who when where why how which tell explain please show about this that the and are was were is of to in for on a an i me my do does can could would you it'.split())
@@ -45,12 +48,18 @@ class Decision(Input):
     confirm:StrictBool=False
     replace_existing:StrictBool=False
 
+def matches_owner_email(identity):
+    email=identity[2]
+    return isinstance(email,str) and hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()==OWNER_EMAIL_SHA256
+
 def is_owner(c,uid):
     c.execute('SELECT 1 AS ok FROM jc_cloud.workspace_admins WHERE user_id=%s',(uid,))
     return c.fetchone() is not None
 
 @contextmanager
 def owner_db(identity):
+    if not matches_owner_email(identity):
+        raise HTTPException(403,'Learning Studio is reserved for the owner.')
     with db(identity) as c:
         if not is_owner(c,identity[1]):
             raise HTTPException(403,'Learning Studio is reserved for the owner.')
@@ -108,6 +117,8 @@ def insert_entry(c,uid,kind,title,meta,passages):
 
 @router.get('/access')
 def access(identity=Depends(verified_identity)):
+    if not matches_owner_email(identity):
+        return clean_response({'owner':False})
     with db(identity) as c:
         return clean_response({'owner':is_owner(c,identity[1])})
 

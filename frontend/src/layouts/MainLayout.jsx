@@ -6,7 +6,7 @@ export default function MainLayout({ ui, children }) {
   return (
     <div className={"app " + (ui.menuOpen ? "menu-open" : "")}>
 
-      <Sidebar showLearning={!ui.cloud||ui.learningOwner!==false} open={ui.menuOpen} close={()=>ui.setMenuOpen(false)}
+      <Sidebar showLearning={!ui.cloud||ui.learningOwner===true} open={ui.menuOpen} close={()=>ui.setMenuOpen(false)}
         sessions={ui.sessions}
         active={ui.active}
         busy={ui.busy}

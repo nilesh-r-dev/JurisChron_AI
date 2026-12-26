@@ -17,6 +17,6 @@ export default function OriginalWorkspace({client,user,onEdit,onLogout}){
   const raw=useCallback(async(path,opts={})=>request(path,{...opts,session:await currentSession(client,user.id)}),[client,user.id])
   const api=useMemo(()=>originalAdapter(raw),[raw])
   const [learningOwner,setLearningOwner]=useState(null)
-  useEffect(()=>{let alive=true;raw('/api/learning/access').then(r=>{if(alive)setLearningOwner(r.owner===true)}).catch(()=>{});return()=>{alive=false}},[raw])
+  useEffect(()=>{let alive=true;setLearningOwner(null);raw('/api/learning/access').then(r=>{if(alive)setLearningOwner(r.owner===true)}).catch(()=>{if(alive)setLearningOwner(false)});return()=>{alive=false}},[raw,user.email])
   return <ThemeProvider><BrowserRouter><Context.Provider value={{user:{...user,role:'member',cloud:true,learningOwner},api,onEdit,onLogout}}><OriginalApp/></Context.Provider></BrowserRouter></ThemeProvider>
 }

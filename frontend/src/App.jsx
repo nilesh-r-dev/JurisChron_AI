@@ -402,7 +402,7 @@ export default function App() {
       <Suspense fallback={<p className="page">Loading workspace...</p>}>
 
         <Routes>
-        <Route path="/learning-studio" element={cloud && account?.learningOwner!==false?<LearningStudio cloudApi={api}/>:member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
+        <Route path="/learning-studio" element={cloud && account?.learningOwner===true?<LearningStudio cloudApi={api}/>:cloud && account?.learningOwner===null?<section className="page"><p role="status">Checking access…</p></section>:member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
 
           <Route
             path="/"

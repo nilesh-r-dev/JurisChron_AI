@@ -1,5 +1,6 @@
 """Synthetic Learning Studio authorization and API contract tests."""
 import unittest
+import hashlib
 from contextlib import contextmanager
 from unittest.mock import patch
 from fastapi import FastAPI
@@ -7,6 +8,8 @@ from fastapi.testclient import TestClient
 from backend.cloud_auth import verified_identity
 from backend import cloud_learning as ls
 
+OWNER='fixture-owner@example.invalid'
+MEMBER='fixture-member@example.invalid'
 A='00000000-0000-4000-8000-000000000001'
 D='00000000-0000-4000-8000-000000000002'
 DOC={'id':D,'status':'draft','title':'fixture.pdf','studio_metadata':{'kind':'document','filename':'fixture.pdf','original_state':'published'}}
@@ -24,8 +27,11 @@ def fake_db(c):yield c
 class LearningTests(unittest.TestCase):
     def setUp(self):
         app=FastAPI();app.include_router(ls.router);self.app=app;self.client=TestClient(app)
-    def identity(self):
-        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'test@example.invalid')
+        # Exercise the exact-email check without committing the real owner's email.
+        owner=patch.object(ls,'OWNER_EMAIL_SHA256',hashlib.sha256(OWNER.encode()).hexdigest())
+        owner.start();self.addCleanup(owner.stop)
+    def identity(self,email=OWNER):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,email)
     def requests(self):
         return [('GET','/health',{}),('GET','/library',{}),('GET','/documents/'+D+'/passages',{}),
                 ('POST','/lessons',{'json':{'question':'Test question','answer':'Test answer'}}),
@@ -45,9 +51,24 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(len(c.calls),1)
             self.assertIn('workspace_admins',c.calls[0][0])
     def test_member_access_only_returns_boolean(self):
+        self.identity(MEMBER);c=Cursor([{'ok':1}])
+        with patch.object(ls,'db',return_value=fake_db(c)) as database:
+            self.assertEqual(self.client.get('/api/learning/access').json(),{'owner':False})
+            database.assert_not_called()
+    def test_other_verified_admin_denied_before_database(self):
+        self.identity(MEMBER)
+        for method,path,opts in self.requests():
+            with patch.object(ls,'db') as database:
+                self.assertEqual(self.client.request(method,'/api/learning'+path,**opts).status_code,403,(method,path))
+                database.assert_not_called()
+    def test_owner_address_still_requires_admin_membership(self):
         self.identity();c=Cursor([None])
         with patch.object(ls,'db',return_value=fake_db(c)):
             self.assertEqual(self.client.get('/api/learning/access').json(),{'owner':False})
+    def test_verified_owner_access(self):
+        self.identity(OWNER.upper());c=Cursor([{'ok':1}])
+        with patch.object(ls,'db',return_value=fake_db(c)):
+            self.assertEqual(self.client.get('/api/learning/access').json(),{'owner':True})
     def test_owner_library_and_review_status(self):
         self.identity();c=Cursor([{'ok':1},[DOC,LESSON]])
         with patch.object(ls,'db',return_value=fake_db(c)):

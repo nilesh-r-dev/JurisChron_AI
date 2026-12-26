@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
 import OriginalWorkspace from './OriginalContext.jsx'
@@ -144,6 +144,24 @@ function Workspace({client,user,onEdit,onLogout}){
       {research&&<div className="cloud-research-results"><h3>{research.overview?'Selected case passages':'Matching passages'}</h3><p className="cloud-empty">{research.documents_indexed} of {research.documents_total} documents indexed{research.documents_partial?' · '+research.documents_partial+' partially indexed':''}. {research.overview?'Review the original files for complete context.':'Matches are keyword-based; they do not establish legal findings.'}</p>{!research.sources.length?<p role="status" className="cloud-empty">No relevant indexed passage found. Index your files, try a specific keyword, or review the full document.</p>:research.sources.map((source,i)=><article className="cloud-source" key={source.document_id+'-'+source.chunk_no}><div className="cloud-source-head"><b>[S{i+1}] {source.filename}</b><span>{source.page_no?'PDF page '+source.page_no:'Passage '+(source.chunk_no+1)}</span><button className="cloud-icon" aria-label={'Download source '+source.filename} disabled={!!busy} onClick={()=>download({id:source.document_id,filename:source.filename})}><Download size={17}/></button></div><p>{source.content}</p></article>)}</div>}
     </section>}</>}</main></div>
 }
+// An unexpected render or lazy import error must not erase the workspace UI.
+class WorkspaceRecovery extends Component {
+  state={failed:false}
+  static getDerivedStateFromError(){return {failed:true}}
+  openNew=()=>{
+    // Forget only the selected conversation, not the conversation or its data.
+    try{localStorage.removeItem('jurischron.cloud.active.'+this.props.uid)}catch{}
+    location.replace('/')
+  }
+  render(){
+    if(this.state.failed)return <Shell><Heading title="Workspace could not open" subtitle="Your saved cases and conversations have not been deleted."/>
+      <button className="jc-auth-button jc-primary" onClick={()=>location.reload()}>Retry workspace <RefreshCw size={18}/></button>
+      <button className="jc-text-button jc-back" onClick={this.openNew}>Open a new conversation</button>
+      <button className="jc-text-button jc-back" onClick={this.props.onLogout}>Sign out</button>
+    </Shell>
+    return this.props.children
+  }
+}
 export default function App(){
   const [client,setClient]=useState(null),[session,setSession]=useState(null),[booting,setBooting]=useState(true),[error,setError]=useState(''),[authNotice,setAuthNotice]=useState(''),[recovery,setRecovery]=useState(false),[user,setUser]=useState(null),[profileError,setProfileError]=useState(''),[editing,setEditing]=useState(false),[retry,setRetry]=useState(0),[profileRetry,setProfileRetry]=useState(0)
   const recoveryFlag=useRef(false), callbackHandled=useRef(false)
@@ -195,5 +213,5 @@ export default function App(){
   if(recovery||!session)return <Login key={recovery?'recovery':'login'} client={client} session={session} recovery={recovery} callbackError={authNotice} leaveRecovery={()=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('')}}/>
   if(profileError||!user||user.id!==uid)return <Shell><Heading title={profileError?'Account verification needed':'Opening your workspace…'} subtitle={profileError||'Checking your verified account and private workspace.'}/>{profileError&&<button className="jc-auth-button jc-primary" onClick={()=>setProfileRetry(n=>n+1)}>Retry <RefreshCw size={18}/></button>}<button className="jc-text-button jc-back" onClick={logout}>Sign out</button></Shell>
   if(!user.profile||editing)return <Profile key={uid} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
-  return <OriginalWorkspace key={uid} client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/>
+  return <WorkspaceRecovery key={uid} uid={uid} onLogout={logout}><OriginalWorkspace client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/></WorkspaceRecovery>
 }
