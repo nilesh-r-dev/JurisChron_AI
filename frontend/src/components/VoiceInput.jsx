@@ -4,6 +4,7 @@ import "./VoiceInput.css";
 
 const LANGUAGES = [
   { id: "en-IN", short: "EN", name: "English (India)" },
+  { id: "en-US", short: "EN", name: "English (US) — alternative on-device pack" },
   { id: "hi-IN", short: "HI", name: "Hindi" },
   { id: "mr-IN", short: "MR", name: "Marathi" },
 ];
@@ -150,7 +151,7 @@ export default function VoiceInput({
               ? "An on-device language pack is required. Install it here, then click the microphone again."
               : state === "downloading"
               ? "The on-device language pack is downloading. Try again shortly."
-              : "On-device recognition is unavailable for the selected language. Choose another language or type.");
+              : "On-device recognition is unavailable for this language. Try English (US), install an available pack, or type your question.");
             return;
           }
         }

@@ -256,7 +256,8 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             if not sources and case_context:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(query,[])
-            elif not sources and not case_context and status!='ok':answer='Enable AI answers to generate a response. Open Legal Research for public sources or select a case for private document retrieval.'
+            elif not sources and not case_context and status!='ok':
+                answer='AI generation is temporarily unavailable. Please try again shortly.' if payload.use_ollama else 'No relevant source was found. Use Ask AI for a generated response or open Legal Research for public sources.'
         c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
         (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))

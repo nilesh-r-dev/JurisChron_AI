@@ -74,6 +74,14 @@ def words(q):
     return list(dict.fromkeys(w.casefold() for w in re.findall(r'[^\W_]+',q,re.UNICODE)
                               if 2<=len(w)<=60 and w.casefold() not in STOP))[:12]
 
+OVERVIEW_TERMS=set("define definition meaning means full form stands stand introduction introduce overview brief briefly basics basic summary summarize summarise detail details explain describe".split())
+
+def overview_act(question):
+    acts=act_names(question)
+    if len(acts)==1 and exact_ref(question) is None and set(words(question))<=OVERVIEW_TERMS:
+        return acts[0]
+    return None
+
 def question_context(question,history):
     if history and FOLLOW.search(question) and not LEGAL.search(question):
         for old in reversed(history):
@@ -92,6 +100,7 @@ def search(c,question,mode='all'):
     ref=exact_ref(question) if mode!='judgment' else None
     if ref is False:return []
     terms=words(question)
+    overview=overview_act(question) if mode!='judgment' and ref is None else None
     params=[]
     sql=SELECT+PUBLIC_WHERE
     if ref:
@@ -99,6 +108,15 @@ def search(c,question,mode='all'):
         label='Article' if act=='Constitution' else 'Section'
         sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE %s ORDER BY k.chunk_no LIMIT 5"
         params=[act+'.pdf',label+' '+number+' · PDF page %']
+    elif overview:
+        # Statute-name-only questions retrieve a verified introductory page.
+        # IPC overview also retrieves BNS repeal/savings, rather than presenting IPC as universally current law.
+        sql+=" AND s.source_type='law' AND ((lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator='PDF page 1')"
+        params=[overview+'.pdf']
+        if overview=='IPC':
+            sql+=" OR (lower(s.studio_metadata->>'legacy_id')='bns.pdf' AND k.locator LIKE 'Section 358 · PDF page %%')"
+        sql+=") ORDER BY CASE WHEN lower(s.studio_metadata->>'legacy_id')=lower(%s) THEN 0 ELSE 1 END,k.chunk_no LIMIT 4"
+        params.append(overview+'.pdf')
     else:
         if not terms:return []
         # AND first: no arbitrary single-word matches to a multi-word question.
@@ -129,6 +147,13 @@ def answer(question,sources):
     if not sources:
         if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
         return 'No reliable matching passage was found in the approved public library. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
+    if overview_act(question)=='IPC':
+        ipc=next((i for i,s in enumerate(sources,1) if s.get('filename','').casefold()=='indian penal code' and s.get('source_reference')=='PDF page 1' and re.search(r'Indian Penal Code',s.get('content',''),re.I)),None)
+        bns=next((i for i,s in enumerate(sources,1) if 'bharatiya nyaya sanhita' in s.get('filename','').casefold() and (s.get('source_reference') or '').startswith('Section 358 ·') and re.search(r'Indian Penal Code.*?repealed',s.get('content',''),re.I|re.S)),None)
+        if ipc and bns:
+            return (f"IPC stands for the Indian Penal Code, 1860. It was India's general criminal code, covering offences and punishments. [S{ipc}]\n\n"
+                    f"The Bharatiya Nyaya Sanhita, 2023 (BNS) repealed the IPC under section 358, with savings for specified earlier matters. [S{bns}] "
+                    "Which law applies depends on the dates and circumstances. Check the applicable provision and commencement date.")
     return ('Relevant public legal source excerpts:\n\n'+
             '\n\n'.join(f"[S{i+1}] {s['filename']} — {s['source_reference']}\n{s['content']}" for i,s in enumerate(sources))+
             '\n\nVerify the complete source, amendments, commencement date and case facts. Extracts are not a current legal opinion or a determination of liability.')

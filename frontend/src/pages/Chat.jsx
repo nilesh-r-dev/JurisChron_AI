@@ -126,7 +126,7 @@ export default function Chat() {
           className="composer"
           onSubmit={event => {
             event.preventDefault();
-            ui.send(ui.question);
+            ui.send(ui.question, ui.cloud);
           }}
         >
 
@@ -146,7 +146,7 @@ export default function Chat() {
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
-                ui.send(ui.question);
+                ui.send(ui.question, ui.cloud);
               }
             }}
           />
@@ -186,17 +186,20 @@ export default function Chat() {
 
             <small>Upload creates a new case</small>
 
+            {ui.cloud&&<button type="button" className="outline cloud-source-send" disabled={ui.busy || ui.waiting || !ui.question.trim()} onClick={()=>ui.send(ui.question, false)} title="Search sources without sending to Ollama">Search sources</button>}
             <button
-              className="primary send"
+              className={"primary send"+(ui.cloud?" cloud-ai-send":"")}
               disabled={ui.busy || ui.waiting || !ui.question.trim()}
-              aria-label="Send question"
+              aria-label={ui.cloud?"Ask AI":"Send question"}
+              aria-describedby={ui.cloud?"jc-ai-processing":undefined}
+              title={ui.cloud?"Ask AI using the owner's Ollama computer":"Send question"}
             >
-              <Send size={18} />
+              <Send size={18} />{ui.cloud&&<span>Ask AI</span>}
             </button>
 
           </div>
 
-        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent===true} disabled={ui.busy||ui.waiting} onChange={e=>ui.setConsent(e.target.checked)}/><span>AI answers <small>· Sends questions, relevant case excerpts and recent chat to the owner's Ollama computer.</small></span></label>}
+        {ui.cloud&&<small id="jc-ai-processing" className="cloud-original-consent">Ask AI processes your question and relevant case/chat context on the owner's Ollama computer.</small>}
         </form>
 
         {!ui.cloud&&<small>AI-assisted research. Verify important facts and legal sources.</small>}

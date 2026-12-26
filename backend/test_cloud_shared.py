@@ -34,6 +34,21 @@ class SharedTests(unittest.TestCase):
         c=Cursor([row()])
         self.assertEqual(shared.search(c,'Section 99'),[])
         self.assertFalse(c.calls)
+    def test_act_overview(self):
+        for q in ('what is ipc','IPC full form','explain indian penal code'):
+            self.assertEqual(shared.overview_act(q),'IPC')
+        self.assertIsNone(shared.overview_act('IPC Section 203'))
+        self.assertIsNone(shared.overview_act('IPC murder punishment'))
+        ipc=dict(row(),filename='Indian Penal Code',source_reference='PDF page 1',content='THE INDIAN PENAL CODE — Punishments.')
+        bns=dict(row(),filename='Bharatiya Nyaya Sanhita',source_reference='Section 358 · PDF page 110',content='The Indian Penal Code (45 of 1860) is hereby repealed.')
+        c=Cursor([ipc,bns])
+        sources=shared.search(c,'what is ipc')
+        sql,args=c.calls[0]
+        self.assertIn("s.status='published'",sql)
+        self.assertIn("Section 358",sql)
+        self.assertEqual(args,('IPC.pdf','IPC.pdf'))
+        self.assertIn('IPC stands for the Indian Penal Code',shared.answer('what is ipc',sources))
+        self.assertIn('[S2]',shared.answer('what is ipc',sources))
     def test_judgment_mode(self):
         c=Cursor()
         shared.search(c,'cheque dishonour','judgment')

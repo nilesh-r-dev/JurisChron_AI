@@ -34,8 +34,6 @@ export default function App() {
   const api=useWorkspaceApi(), member=useMemberWorkspace();
   const account=useWorkspaceAccount(), cloud=!!account?.cloud;
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
-  // Explicit opt-in for the signed-in workspace; no blocking browser dialog.
-  const [consent,setConsent]=useState(false);
   const [workerOnline,setWorkerOnline]=useState(null);
 
   const [sessions, setSessions] = useState([]);
@@ -201,14 +199,14 @@ export default function App() {
     timer=setTimeout(tick,5000);
     return()=>{stopped=true;clearTimeout(timer)};
   },[waiting,active?.session_id,api]);
-  function send(text) {
+  function send(text, askAI = false) {
 
     const q = String(text || "").trim();
 
     if (!q || waiting) return;
     if(lock.current)return;
     const isReport=cloud && /\b(?:generate|make|create|download|export)\b.*\b(?:pdf|report)\b/i.test(q);
-    const useOllama=cloud&&!isReport&&consent===true;
+    const useOllama=cloud&&!isReport&&askAI===true;
 
     run(async () => {
 
@@ -355,7 +353,7 @@ export default function App() {
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
-    cloud,learningOwner:account?.learningOwner,consent,setConsent,workerOnline,waiting,
+    cloud,learningOwner:account?.learningOwner,workerOnline,waiting,
     voiceContextRevision,
     sessions,
     totalChats,

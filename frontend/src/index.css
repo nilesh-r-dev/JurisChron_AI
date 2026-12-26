@@ -1088,3 +1088,7 @@ select {
 .cloud-original-notice{font-size:12px;color:var(--muted);padding:5px 16px;border-bottom:1px solid var(--line);flex-shrink:0}
 
 .cloud-original-doc-manager{margin:12px clamp(12px,3vw,30px) 0;max-height:35vh;overflow:auto;flex-shrink:0}
+
+/* Compact explicit AI and source-search actions; no extra consent checkbox. */
+.cloud-ai-send{width:auto;min-width:94px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.cloud-source-send{white-space:nowrap;font-size:12px;margin-left:auto}.cloud-original-consent{margin:5px 0 0;line-height:1.35}
+@media(max-width:520px){.cloud-source-send{margin-left:0}.composer-actions{flex-wrap:wrap}.cloud-ai-send{min-width:88px}}
