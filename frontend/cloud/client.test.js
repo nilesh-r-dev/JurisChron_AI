@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn } from './client.js'
+import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, setAccountPassword } from './client.js'
 test('IDs and supported file types',()=>{
  assert.throws(()=>idPath('../private'))
  assert.equal(idPath('00000000-0000-4000-8000-000000000a01'),'00000000-0000-4000-8000-000000000a01')
@@ -28,7 +28,7 @@ test('API sends bearer, never credentials in URLs, rejects anonymous',async()=>{
  }finally{globalThis.fetch=old}
 })
 test('authentication errors are sanitized',()=>{
- assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password. If you registered with Google, use Continue with Google. To set or reset a JurisChron password, choose Forgot password.')
+ assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password. If you registered with Google, continue with Google, then set a JurisChron password in your account profile. Otherwise use Forgot password.')
  assert.ok(!authError({message:'private details'}).includes('private details'))
 })
 
@@ -41,4 +41,26 @@ test('Google checks public provider settings and uses only the official OAuth fl
   enabled=true;await startGoogleSignIn(client,'https://jurischron-ai.vercel.app','fixture');assert.equal(calls,1)
   globalThis.fetch=async()=>new Response('',{status:503});await assert.rejects(startGoogleSignIn(client,'https://jurischron-ai.vercel.app','fixture'),/could not be checked/);assert.equal(calls,1)
  }finally{globalThis.fetch=old}
+})
+
+test('normalized email and recovery code use the official same account recovery type',async()=>{
+ const session={user:{id:'a'},access_token:'fixture'}
+ const calls=[]
+ const c={auth:{resetPasswordForEmail:async(...args)=>{calls.push(args);return {error:null}},verifyOtp:async(args)=>{calls.push(args);return {data:{session},error:null}}}}
+ assert.equal(normalizeEmail(' Owner@Example.invalid '),'owner@example.invalid')
+ await sendRecovery(c,' Owner@Example.invalid ','https://jurischron-ai.vercel.app')
+ assert.deepEqual(calls[0],['owner@example.invalid',{redirectTo:'https://jurischron-ai.vercel.app/?jc_auth=reset'}])
+ await assert.rejects(verifyRecoveryCode(c,'owner@example.invalid','wrong'),/recovery code/)
+ assert.equal(await verifyRecoveryCode(c,'owner@example.invalid','123456'),session)
+ assert.deepEqual(calls[1],{email:'owner@example.invalid',token:'123456',type:'recovery'})
+})
+test('Google user can set a password on the same verified account, no new account',async()=>{
+ const session={user:{id:'a'},access_token:'fixture'}
+ let calls=0
+ const c={auth:{getSession:async()=>({data:{session}}),updateUser:async(parameters)=>{calls++;assert.deepEqual(parameters,{password:'a-long-fixture-password'});return {data:{user:{id:'a'}},error:null}}}}
+ await assert.rejects(setAccountPassword(c,'b','a-long-fixture-password','a-long-fixture-password'),/session changed/)
+ await assert.rejects(setAccountPassword(c,'a','short','short'),/15 characters/)
+ await assert.rejects(setAccountPassword(c,'a','a-long-fixture-password','different'),/do not match/)
+ await setAccountPassword(c,'a','a-long-fixture-password','a-long-fixture-password')
+ assert.equal(calls,1)
 })

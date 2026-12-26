@@ -62,7 +62,27 @@ export function validateFile(file) {
   if (!/\.(pdf|docx|txt)$/i.test(file.name)) throw new Error('Only PDF, DOCX and TXT are supported.')
   if (file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) throw new Error('Invalid file name.')
 }
+export const normalizeEmail = value => String(value || '').trim().toLowerCase()
+export async function sendRecovery(client, email, origin) {
+  const {error}=await client.auth.resetPasswordForEmail(normalizeEmail(email),{redirectTo:origin+'/?jc_auth=reset'})
+  if(error)throw new Error(authError(error))
+}
+export async function verifyRecoveryCode(client,email,code) {
+  if(!/^\d{6,10}$/.test(String(code).trim()))throw new Error('Enter the recovery code from your email.')
+  const {data,error}=await client.auth.verifyOtp({email:normalizeEmail(email),token:String(code).trim(),type:'recovery'})
+  if(error)throw new Error(authError(error))
+  if(!data?.session)throw new Error('Recovery could not be verified. Request a new code.')
+  return data.session
+}
+export async function setAccountPassword(client,uid,password,confirm) {
+  if(password!==confirm)throw new Error('The passwords do not match.')
+  if(password.length<15||new TextEncoder().encode(password).length>72)throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
+  await currentSession(client,uid)
+  const {data,error}=await client.auth.updateUser({password})
+  if(error)throw new Error(authError(error))
+  if(data?.user?.id!==uid)throw new Error('Account verification failed. Sign in again.')
+}
 export function authError(error) {
-  const known = {invalid_credentials:'Incorrect email or password. If you registered with Google, use Continue with Google. To set or reset a JurisChron password, choose Forgot password.',email_not_confirmed:'Verify your email before signing in.',over_email_send_rate_limit:'Too many email requests. Please try later.',over_request_rate_limit:'Too many requests. Please try later.',weak_password:'Choose a stronger password of at least 15 characters.',same_password:'Choose a different password.',otp_expired:'This verification link or code has expired. Request a new one.',signup_disabled:'New registrations are currently disabled.',unexpected_failure:'The authentication service could not complete your request. Email delivery may be unavailable; please retry later.',email_address_not_authorized:'Email delivery is not configured for this address.'}
+  const known = {invalid_credentials:'Incorrect email or password. If you registered with Google, continue with Google, then set a JurisChron password in your account profile. Otherwise use Forgot password.',email_not_confirmed:'Verify your email before signing in.',over_email_send_rate_limit:'Too many email requests. Please try later.',over_request_rate_limit:'Too many requests. Please try later.',weak_password:'Choose a stronger password of at least 15 characters.',same_password:'Choose a different password.',otp_expired:'This verification link or code has expired. Request a new one.',signup_disabled:'New registrations are currently disabled.',unexpected_failure:'The authentication service could not complete your request. Email delivery may be unavailable; please retry later.',email_address_not_authorized:'Email delivery is not available for this address yet. If you registered with Google, sign in with Google and set a password in your account profile.',reauthentication_needed:'For security, sign out and sign in again before changing your password.',reauthentication_not_valid:'Your recent sign-in could not be verified. Sign in again.',session_not_found:'Your session expired. Sign in again.',flow_state_not_found:'This link has expired or was opened in a different browser. Enter the recovery code instead.',flow_state_expired:'This link has expired. Request a new recovery code.'}
   return known[error?.code] ?? 'Authentication could not be completed. Please retry or request a new verification email.'
 }
