@@ -1,6 +1,5 @@
 import { useMemberWorkspace } from "../hooks/useWorkspaceApi";
 import VoiceInput from "../components/VoiceInput";
-import AiPrivacy from "../components/AiPrivacy";
 import BrandLogo from "../components/BrandLogo";
 import { useChat } from "../hooks/useChat";
 import { useEffect, useRef } from "react";
@@ -95,7 +94,7 @@ export default function Chat() {
                 <button
                   key={question}
                   disabled={ui.busy || ui.waiting}
-                  onClick={() => ui.send(question)}
+                  onClick={() => ui.send(question, ui.cloud&&ui.aiProvider==="groq")}
                 >
                   {question}
                 </button>
@@ -199,7 +198,6 @@ export default function Chat() {
 
           </div>
 
-        {ui.cloud&&<AiPrivacy/>}
         </form>
 
         {!ui.cloud&&<small>AI-assisted research. Verify important facts and legal sources.</small>}

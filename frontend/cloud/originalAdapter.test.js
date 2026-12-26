@@ -67,3 +67,13 @@ test('only deployment-status messages are simplified, not evidence or authored a
  assert.equal(shapeTurn({id,status:'draft',answer:'Ollama is not running.'}).answer,'Ollama is not running.')
  assert.equal(shapeTurn({id,status:'running',answer:'Waiting for your Ollama worker…'}).answer,'Generating response…')
 })
+
+test('private case processing only requested when explicitly enabled',async()=>{
+ const calls=[];const api=originalAdapter(async(path,opts)=>{calls.push(opts.json);return {id,status:'draft',answer:'Fixture',sources:[]}})
+ await api('/chat/memory','POST',{session_id:id,question:'Explain',use_ollama:true})
+ await api('/chat/memory','POST',{session_id:id,question:'Explain',use_ollama:true,allow_private_ai:true})
+ await api('/chat/memory','POST',{session_id:id,question:'Explain',use_ollama:false,allow_private_ai:true})
+ assert.equal(calls[0].allow_private_ai,undefined)
+ assert.equal(calls[1].allow_private_ai,true)
+ assert.equal(calls[2].allow_private_ai,undefined)
+})

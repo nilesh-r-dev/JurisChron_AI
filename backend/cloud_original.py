@@ -8,7 +8,7 @@ from fastapi import APIRouter,Depends,HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel,ConfigDict,Field
 from backend.cloud_auth import verified_identity,clean_response
-from backend.cloud_chat import db,session,serialize,worker_online
+from backend.cloud_chat import db,session,serialize,ai_available
 router=APIRouter(prefix='/api/member')
 
 class Rename(BaseModel):
@@ -32,7 +32,7 @@ def overview(identity=Depends(verified_identity)):
         cases=[serialize(r) for r in c.fetchall()]
         c.execute('SELECT count(*) AS n FROM jc_cloud.sessions WHERE owner_id=%s',(uid,))
         count=c.fetchone()['n']
-    return clean_response({'cases':cases,'total_chats':count,'document_count':sum(x['document_count'] for x in cases),'worker_online':worker_online()})
+    return clean_response({'cases':cases,'total_chats':count,'document_count':sum(x['document_count'] for x in cases),'worker_online':ai_available()})
 
 def records(c,uid,case_id):
     require_case(c,uid,case_id)

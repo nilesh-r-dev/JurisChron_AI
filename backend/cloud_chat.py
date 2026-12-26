@@ -16,6 +16,7 @@ from backend.cloud_retrieval import verified_session_id
 from backend.cloud_schema import connect_database
 from backend.cloud_workspace import rpc
 from backend import cloud_shared as shared
+from backend import cloud_qwen as qwen
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -30,7 +31,8 @@ class CreateSession(Input):
     case_id:UUID|None=None
 class ChatInput(Input):
     question:str=Field(min_length=1,max_length=2000)
-    use_ollama:StrictBool=False
+    use_ollama:StrictBool=False  # Legacy wire name: explicitly request a generated answer.
+    allow_private_ai:StrictBool=False
 class SharedSearchInput(Input):
     question:str=Field(min_length=2,max_length=500)
     mode:str=Field(default="all",pattern="^(all|law|judgment)$")
@@ -67,10 +69,13 @@ def lock(c):
     c.execute("SELECT pg_advisory_xact_lock(%s)",(QUEUE_LOCK,))
 
 def worker_configured():
-    return bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('JC_OLLAMA_WORKER_TOKEN','')))
+    return qwen.provider()=='ollama' and bool(re.fullmatch(r'[0-9a-f]{64}',os.getenv('JC_OLLAMA_WORKER_TOKEN','')))
 
 def worker_online():
     return worker_configured() and _last_worker>0 and time.monotonic()-_last_worker<90
+
+def ai_available():
+    return qwen.configured() if qwen.provider()=='groq' else worker_online()
 
 def worker_auth(request:Request):
     # No Supabase key or account token is shared with the worker.
@@ -146,7 +151,10 @@ def shared_search(payload:SharedSearchInput,identity=Depends(verified_identity))
 @router.get('/chat/status')
 def chat_status(identity=Depends(verified_identity)):
     with db(identity):pass
-    return clean_response({'worker_configured':worker_configured(),'worker_online':worker_online(),'model':'Ollama (operator laptop)'})
+    return clean_response({'worker_configured':worker_configured(),'worker_online':ai_available(),
+        'ai_provider':qwen.provider(),'ai_configured':ai_available(),
+        'private_ai_allowed':qwen.private_enabled(),
+        'model':qwen.MODEL if qwen.provider()=='groq' else 'Ollama'})
 
 @router.get('/chat/sessions')
 def sessions(identity=Depends(verified_identity)):
@@ -180,7 +188,7 @@ def session_detail(sid:UUID,identity=Depends(verified_identity)):
            FROM jc_cloud.turns t LEFT JOIN jc_cloud.feedback f ON f.owner_id=t.owner_id AND f.turn_id=t.id
            WHERE t.owner_id=%s AND t.session_id=%s ORDER BY t.seq LIMIT 100""",(uid,sid))
         turns=[serialize(t) for t in c.fetchall()]
-    return clean_response({'session':s,'turns':turns,'worker_online':worker_online()})
+    return clean_response({'session':s,'turns':turns,'worker_online':ai_available()})
 
 
 def use_case_context(question, case_id):
@@ -230,9 +238,14 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         legal_general=not case_context and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
         public_sources=shared.search(c,query) if legal_general else []
     sources=retrieve(token,s['case_id'],payload.question,history) if case_context else public_sources
-    # Never send a case-specific question to the model without retrieved evidence.
-    # A member explicitly consents to laptop processing for each outbound turn.
-    want_model=payload.use_ollama and worker_online() and (not case_context or bool(sources)) and (not legal_general or bool(sources))
+    # Hosted inference never receives private case context by default. Require
+    # both account-holder opt-in on the request and owner-enabled data controls.
+    allow_private=payload.allow_private_ai and qwen.private_enabled()
+    want_hosted=(payload.use_ollama and qwen.configured() and
+        qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
+    want_model=(payload.use_ollama and worker_online() and
+        (not case_context or bool(sources)) and (not legal_general or bool(sources)))
+    hosted_lease=None
     with db(identity) as c:
         lock(c); s=session(c,uid,sid,True); expire(c,uid)
         c.execute("SELECT count(*) AS n,coalesce(max(seq),0) AS latest FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s",(uid,sid))
@@ -242,14 +255,17 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         if c.fetchone():raise HTTPException(409,'A response is already being generated')
         c.execute("SELECT count(*) AS n FROM jc_cloud.turns WHERE owner_id=%s AND created_at>now()-interval '24 hours'",(uid,))
         if c.fetchone()['n']>=60:raise HTTPException(429,'Daily chat limit reached')
-        if want_model:
+        if want_model or want_hosted:
             c.execute("SELECT count(*) AS n FROM jc_cloud.turns WHERE (status='queued' OR status LIKE 'running:%') AND NOT ("+MAX_AGE_SQL+")")
-            if c.fetchone()['n']>=10:want_model=False
+            if c.fetchone()['n']>=10:want_model=want_hosted=False
         # A context race prevents a later turn being grounded in the wrong history.
         if count['latest']!=(history[-1]['seq'] if history else 0):
             raise HTTPException(409,'Conversation changed; refresh and try again')
-        mode='offline' if payload.use_ollama and not worker_online() else 'retrieved'
-        if want_model: status,answer='queued',''
+        mode='offline' if payload.use_ollama and not ai_available() else 'retrieved'
+        if want_hosted:
+            hosted_lease='running:'+str(uuid4())
+            status,answer=hosted_lease,''
+        elif want_model: status,answer='queued',''
         else:
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
             answer=fallback(payload.question,sources,mode)
@@ -257,13 +273,36 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(query,[])
             elif not sources and not case_context and status!='ok':
-                answer='AI generation is temporarily unavailable. Please try again shortly.' if payload.use_ollama else 'No relevant source was found. Use Ask AI for a generated response or open Legal Research for public sources.'
+                if payload.use_ollama and qwen.provider()=='groq' and s['case_id'] and not allow_private:
+                    answer='No matching source was found. Start a general conversation to ask this question, or use case document search.'
+                else:
+                    answer='AI generation is temporarily unavailable. Please try again shortly.' if payload.use_ollama else 'No relevant source was found. Use Ask AI for a generated response or open Legal Research for public sources.'
         c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
         VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
         (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))
         turn=serialize(c.fetchone())
         c.execute("UPDATE jc_cloud.sessions SET updated_at=now(),title=CASE WHEN title='New conversation' THEN %s ELSE title END WHERE owner_id=%s AND id=%s",
                   (payload.question[:120],uid,sid))
+    # No DB lock or connection spans the external request. Reserve an owned,
+    # non-claimable running turn first, then complete the exact lease.
+    if hosted_lease:
+        try:
+            text=qwen.generate(payload.question,sources,history if allow_private and
+                (not s['case_id'] or case_context) else [],case_context,allow_private)
+            status,answer=checked_answer(text,sources,payload.question,False)
+        except qwen.HostedError as exc:
+            status,answer=checked_answer('',sources,payload.question,True)
+            if exc.kind=='rate_limited' and not sources:
+                answer='AI usage limit reached. Please try again later.'
+        with db(identity) as c:
+            c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s "
+                "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "
+                "AND NOT ("+MAX_AGE_SQL+") "
+                "RETURNING id,seq,question,answer,status,sources,created_at",
+                (status,answer,uid,sid,turn['id'],hosted_lease))
+            row=c.fetchone()
+            if not row:raise HTTPException(409,'Conversation changed; refresh and try again')
+            turn=serialize(row)
     return clean_response(turn,201)
 
 @router.post('/chat/turns/{tid}/feedback')

@@ -35,6 +35,17 @@ export default function App() {
   const account=useWorkspaceAccount(), cloud=!!account?.cloud;
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
   const [workerOnline,setWorkerOnline]=useState(null);
+  const [aiProvider,setAiProvider]=useState(null);
+  const [privateAiAllowed,setPrivateAiAllowed]=useState(false);
+  const privateAiKey=cloud?"jurischron.groq.private-ai.v1."+account.id:"";
+  const [privateAiConsent,setPrivateAiConsent]=useState(()=>{
+    try{return Boolean(privateAiKey&&localStorage.getItem(privateAiKey)==="1")}catch{return false}
+  });
+  function changePrivateAiConsent(enabled){
+    const allowed=enabled===true&&privateAiAllowed&&aiProvider==="groq";
+    setPrivateAiConsent(allowed);
+    try{if(privateAiKey){if(allowed)localStorage.setItem(privateAiKey,"1");else localStorage.removeItem(privateAiKey)}}catch{}
+  }
 
   const [sessions, setSessions] = useState([]);
   const [totalChats, setTotalChats] = useState(0);
@@ -71,7 +82,11 @@ export default function App() {
         api("/cases")
       ]);
 
-    if(cloud&&health.status==="fulfilled")setWorkerOnline(!!health.value?.worker_online);
+    if(cloud&&health.status==="fulfilled"){
+      setWorkerOnline(!!health.value?.worker_online);
+      setAiProvider(health.value?.ai_provider||"ollama");
+      setPrivateAiAllowed(health.value?.private_ai_allowed===true);
+    }else if(cloud){setPrivateAiAllowed(false)}
     setOnline(
       health.status === "fulfilled" &&
       health.value?.status === "ok"
@@ -237,7 +252,7 @@ export default function App() {
         {
           session_id: session.session_id,
           question: q,
-          ...(cloud?{use_ollama:useOllama}:{})
+          ...(cloud?{use_ollama:useOllama,...(useOllama&&aiProvider==="groq"&&privateAiAllowed&&privateAiConsent?{allow_private_ai:true}:{})}:{})
         }
       );
 
@@ -353,7 +368,7 @@ export default function App() {
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
-    cloud,learningOwner:account?.learningOwner,workerOnline,waiting,
+    cloud,learningOwner:account?.learningOwner,workerOnline,waiting,aiProvider,privateAiAllowed,privateAiConsent,changePrivateAiConsent,
     voiceContextRevision,
     sessions,
     totalChats,

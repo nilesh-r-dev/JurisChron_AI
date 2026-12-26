@@ -28,7 +28,7 @@ class ChatTest(unittest.TestCase):
     def test_unauthenticated_routes(self):
         self.assertEqual(self.c.get('/api/member/chat/sessions').status_code,401)
         self.assertEqual(self.c.post('/api/member/chat/sessions',json={}).status_code,401)
-        with patch.dict(os.environ,{'JC_OLLAMA_WORKER_TOKEN':'b'*64}):
+        with patch.dict(os.environ,{'JC_OLLAMA_WORKER_TOKEN':'b'*64,'JC_AI_PROVIDER':'ollama'}):
             self.assertEqual(self.c.post('/api/ollama-worker/claim',json={}).status_code,401)
             with patch.object(chat,'db') as db:
                 self.assertEqual(self.c.post('/api/ollama-worker/claim',json={},headers={'Authorization':'Bearer '+'c'*64}).status_code,401)
@@ -61,6 +61,41 @@ class ChatTest(unittest.TestCase):
     def test_consent_defaults_false(self):
         self.assertFalse(chat.ChatInput(question='Test').use_ollama)
         with self.assertRaises(ValueError):chat.ChatInput(question='Test',use_ollama='true')
+    def test_hosted_completion_reserves_and_finalizes_owned_turn(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        saved={'id':UUID(ID),'seq':1,'question':'Hello','answer':'','status':'running:fixture','sources':[]}
+        completed={**saved,'status':'draft','answer':'Hello from model'}
+        first=Cursor([session,[]])
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},{'n':0},saved])
+        finish=Cursor([completed])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation),fake_db(finish)]), \
+                patch.object(chat.qwen,'generate',return_value='Hello from model') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Hello','use_ollama':True})
+        self.assertEqual(result.status_code,201)
+        self.assertEqual(result.json()['answer'],'Hello from model')
+        self.assertEqual(result.json()['status'],'draft')
+        generate.assert_called_once_with('Hello',[],[],False,False)
+        insertion=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+        self.assertTrue(insertion[5].startswith('running:'))
+        query,args=finish.calls[0]
+        self.assertIn('WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s',query)
+        self.assertEqual(args[2:6],(A,UUID(ID),ID,insertion[5]))
+
+    def test_hosted_private_case_blocked_when_server_not_enabled(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':UUID(ID),'title':'New conversation'}
+        first=Cursor([session,[]])
+        saved={'id':UUID(ID),'seq':1,'question':'Summarize my case','answer':'Retrieved private passages','status':'retrieved','sources':SOURCE}
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
+                patch.object(chat,'retrieve',return_value=SOURCE),patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Summarize my case','use_ollama':True,'allow_private_ai':True})
+        self.assertEqual(result.status_code,201)
+        self.assertEqual(result.json()['status'],'retrieved')
+        generate.assert_not_called()
     def test_worker_prompt_contains_only_data(self):
         m=worker.messages({'case_context':True,'history':[],'sources':[{'ref':'S1','content':'Test only'}],'question':'Explain'})
         self.assertIn('untrusted data',m[0]['content'])

@@ -66,12 +66,16 @@ export default function Settings({ ui }) {
       </div>
 
       {ui.cloud&&<div className="dashboard-panel">
-        <h2>AI privacy</h2>
-        <AiPrivacyText/>
+        <h2>Data & privacy</h2>
+        <AiPrivacyText provider={ui.aiProvider} privateAllowed={ui.privateAiAllowed}/>
+        {ui.aiProvider==="groq"&&ui.privateAiAllowed&&<label className="service-row">
+          <span>Allow AI processing of relevant case excerpts and recent conversation</span>
+          <input type="checkbox" checked={ui.privateAiConsent===true} onChange={e=>ui.changePrivateAiConsent(e.target.checked)}/>
+        </label>}
         {ui.learningOwner===true&&<details className="ai-privacy-control">
           <summary>Service status</summary>
           <div className="service-row"><span>Workspace</span><small>{ui.online===null?"Checking":ui.online?"Ready":"Unavailable"}</small></div>
-          <div className="service-row"><span>AI responses</span><small>{ui.workerOnline===null?"Checking":ui.workerOnline?"Ready":"Unavailable"}</small></div>
+          <div className="service-row"><span>AI responses</span><small>{ui.workerOnline===null?"Checking":ui.workerOnline?"Configured":"Unavailable"}</small></div>
           <button className="outline" disabled={ui.busy} onClick={ui.refresh}>Refresh status</button>
         </details>}
       </div>}

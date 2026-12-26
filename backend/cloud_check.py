@@ -15,6 +15,7 @@ from backend.cloud_workspace import router as workspace_router
 from backend.cloud_retrieval_schema import migrate_retrieval,verify_retrieval
 from backend.cloud_retrieval import router as retrieval_router
 from backend.cloud_chat import router as chat_router, worker_router, worker_configured
+from backend import cloud_qwen as qwen
 
 from backend.cloud_original import router as original_router
 from backend.cloud_learning import router as learning_router
@@ -135,6 +136,8 @@ def readiness():
          "document_retrieval_ready": bool(ok and auth_config()),
          "chat_ready": bool(ok and auth_config()),
          "ollama_worker_configured": worker_configured(),
+         "ai_provider": qwen.provider(),
+         "hosted_ai_configured": qwen.configured(),
          "application_ready": False},
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},

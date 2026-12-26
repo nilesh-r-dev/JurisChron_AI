@@ -89,7 +89,7 @@ export function originalAdapter(api){
       if(method==='PATCH')return shapeSession(await req(route,method,{title:data.title}))
       if(method==='DELETE')return req(route,method)
     }
-    if(clean==='/chat/memory'&&method==='POST')return shapeTurn(await req('/chat/sessions/'+idPath(data.session_id)+'/turns','POST',{question:data.question,use_ollama:data.use_ollama===true}))
+    if(clean==='/chat/memory'&&method==='POST')return shapeTurn(await req('/chat/sessions/'+idPath(data.session_id)+'/turns','POST',{question:data.question,use_ollama:data.use_ollama===true,...(data.use_ollama===true&&data.allow_private_ai===true?{allow_private_ai:true}:{})}))
     if((m=clean.match(/^\/turns\/([a-f0-9-]+)\/feedback$/i))&&method==='POST')return req('/chat/turns/'+idPath(m[1])+'/feedback','POST',{rating:data.rating,comment:data.comment||''})
     if(clean==='/upload-multiple'&&method==='POST'){
       const files=data.getAll('files')
