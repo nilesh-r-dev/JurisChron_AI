@@ -66,7 +66,7 @@ class ChatTest(unittest.TestCase):
         session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
         saved={'id':UUID(ID),'seq':1,'question':'Hello','answer':'','status':'running:fixture','sources':[]}
         completed={**saved,'status':'draft','answer':'Hello from model'}
-        first=Cursor([session,[]])
+        first=Cursor([session,[],None,None])
         reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},{'n':0},saved])
         finish=Cursor([completed])
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \

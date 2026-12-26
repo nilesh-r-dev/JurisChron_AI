@@ -44,7 +44,7 @@ def requested_dates(question):
 
 def is_followup(question):
     q=clean(question)
-    return bool(q and (FOLLOWUP.fullmatch(q) or re.fullmatch(r'(?:why|how|why is that|what does (?:that|it|this) mean|explain more|tell me more|more details|i (?:can\x27t|cannot|cant|don\x27t|dont) understand)[?! .]*',q,re.I)))
+    return bool(q and (FOLLOWUP.fullmatch(q) or re.fullmatch(r'(?:why|how|why is that|(?:please )?(?:explain|describe|tell me) (?:in (?:more )?detail(?:s)?|clearly|exactly)(?: what happen(?:ed|s)?(?: exact(?:ly)?)?)?|(?:please )?(?:explain|tell me|describe) what (?:exactly )?happen(?:ed|s)?(?: (?:exact(?:ly)?|in detail|on that day))?|what exactly happen(?:ed|s)?|what happen(?:ed|s)?(?: on that day| exactly)|what does (?:that|it|this) mean|explain more|tell me more|more details|i (?:can\x27t|cannot|cant|don\x27t|dont) understand)[?! .]*',q,re.I)))
 
 def focus(question,history):
     """Reuse an independently meaningful earlier question on a pure follow-up."""
@@ -159,6 +159,28 @@ def summarize(question,sources,focused=None):
                 # Select additional sentences within that exact dated block,
                 # without treating its author\'s statement as an established fact.
                 lines.append('- '+format_piece(full,i,630))
+            # A dated list item may be brief while the surrounding narrative
+            # explains the same date and the competing account. Preserve both.
+            event_words=set().union(*(terms(x[3]) for x in matched))
+            supplied=[clean(x[3]).casefold() for x in matched]
+            def fresh(part):
+                p=clean(part).casefold()
+                return not any(p in old or old in p for old in supplied)
+            related=[]
+            for i,_,part in items:
+                # Remove paragraph markers, not the factual text.
+                part=re.sub(r'^Paragraph \d+\s*','',part,flags=re.I)
+                if not fresh(part):continue
+                direct=bool(set(requested_dates(part))&set(highlights))
+                # Do not turn other dated events into that day's events.
+                dispute=bool(re.search(r'\b(?:disput\w*|contest\w*|alleg\w*|claims?)\b',part,re.I))
+                overlap=event_words & terms(part)
+                if direct or (dispute and overlap and not requested_dates(part)):
+                    related.append((not direct,-len(overlap),i,part))
+            if related:
+                lines.append('### Related context from the records')
+                for _,__,i,part in sorted(related)[:4]:
+                    lines.append('- '+format_piece(part,i,530))
         else:
             matching=[p for p in items if set(requested_dates(p[2]))&set(highlights)]
             if matching:

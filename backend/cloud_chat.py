@@ -18,6 +18,7 @@ from backend.cloud_workspace import rpc
 from backend import cloud_shared as shared
 from backend import cloud_qwen as qwen
 from backend import cloud_case_summary as case_summary
+from backend import cloud_knowledge as knowledge
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -102,7 +103,7 @@ def session(c,uid,sid,for_update=False):
     return row
 
 def previous(c,uid,sid,limit=4):
-    c.execute("""SELECT question,answer,status,seq FROM jc_cloud.turns
+    c.execute("""SELECT question,answer,status,seq,sources FROM jc_cloud.turns
     WHERE owner_id=%s AND session_id=%s AND status NOT LIKE 'running:%%' AND status<>'queued'
     ORDER BY seq DESC LIMIT %s""",(uid,sid,limit))
     return list(reversed(c.fetchall()))
@@ -268,13 +269,23 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 query=focus+'\nFollow-up: '+payload.question
         legal_general=not case_context and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
         public_sources=shared.search(c,query) if legal_general else []
-    sources=retrieve(token,s['case_id'],payload.question,history) if case_context else public_sources
+        learned=saved=None
+        private_followup=bool(not s['case_id'] and case_summary.is_followup(payload.question)
+            and any(any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or [])) for h in history))
+        if not s['case_id']:
+            # Public approved statutes take priority. Private Studio entries
+            # stay owner-only and never become model prompts or shared sources.
+            if not public_sources or private_followup:
+                learned=knowledge.lookup(c,uid,focus)
+            if not learned and not private_followup and payload.use_ollama:
+                saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
+    sources=retrieve(token,s['case_id'],payload.question,history) if case_context else (learned['sources'] if learned else public_sources)
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(payload.use_ollama and qwen.configured() and
+    want_hosted=(not learned and not saved and not private_followup and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not learned and not saved and not private_followup and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -293,7 +304,13 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         if count['latest']!=(history[-1]['seq'] if history else 0):
             raise HTTPException(409,'Conversation changed; refresh and try again')
         mode='offline' if payload.use_ollama and not ai_available() else 'retrieved'
-        if want_hosted:
+        if learned:
+            status,answer='retrieved',learned['answer']
+        elif saved:
+            status,answer='draft',saved
+        elif private_followup and not sources:
+            status,answer='not_found','No matching saved knowledge passage was found. Try a more specific question.'
+        elif want_hosted:
             hosted_lease='running:'+str(uuid4())
             status,answer=hosted_lease,''
         elif want_model: status,answer='queued',''

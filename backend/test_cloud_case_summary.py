@@ -30,6 +30,19 @@ class CaseSummaryTest(unittest.TestCase):
         history=[{'question':'Summarize this case in simple language.'},{'question':'i cant understand explain in simple way'}]
         self.assertEqual(case.focus('explain again',history),history[0]['question'])
         self.assertFalse(case.is_followup('what is traffic rules'))
+    def test_detailed_date_followup_preserves_disputed_context(self):
+        history=[{'question':'what happened 10 April 2025'}, {'question':'explain in detail what happen exact'}]
+        q='explain in detail what happen exact'
+        self.assertEqual(case.focus(q,history),history[0]['question'])
+        self.assertFalse(case.is_followup('explain Article 191 in detail'))
+        records=[{'content':'The claimant alleges that the delivery date was 10 April 2025. The respondent disputes the delivery terms. 10 April 2025: Alleged delivery deadline. 15 April 2025: The claim was filed.'}]
+        ans=case.summarize(q,records,case.focus(q,history))
+        self.assertIn('10 April 2025',ans)
+        self.assertIn('Alleged delivery deadline',ans)
+        self.assertIn('claimant alleges',ans)
+        self.assertIn('respondent disputes',ans)
+        self.assertIn('disputed statements are not court findings',ans)
+        self.assertNotIn('The claim was filed',ans)
     def test_unknown_date_is_not_invented(self):
         self.assertIn('No retrieved passage explicitly matches that date.',case.summarize('What happened 09 June 2025?',SOURCES))
     def test_empty_evidence(self):

@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.cloud_auth import verified_identity, clean_response
 from backend.cloud_chat import db
+from backend import cloud_knowledge as knowledge
 from backend.cloud_retrieval import extract_bounded, SLOT
 
 router=APIRouter(prefix='/api/learning')
@@ -25,9 +26,6 @@ MAX_BYTES=4*1024*1024
 MAX_ITEMS=500
 MAX_DB=300*1024**2
 LOCK=536198249
-# SHA-256 of the designated owner's normalized verified email. Keep the
-# address out of the client bundle; existing administrator membership is also required.
-OWNER_EMAIL_SHA256="aff52f9f7db10adeb8235361bda5eddb9ee01c5076047dff9478696cf0700a74"
 MEDIA={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
        '.txt':'text/plain','.md':'text/plain','.csv':'text/plain'}
 STOP=set('what who when where why how which tell explain please show about this that the and are was were is of to in for on a an i me my do does can could would you it'.split())
@@ -48,18 +46,12 @@ class Decision(Input):
     confirm:StrictBool=False
     replace_existing:StrictBool=False
 
-def matches_owner_email(identity):
-    email=identity[2]
-    return isinstance(email,str) and hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()==OWNER_EMAIL_SHA256
-
 def is_owner(c,uid):
     c.execute('SELECT 1 AS ok FROM jc_cloud.workspace_admins WHERE user_id=%s',(uid,))
     return c.fetchone() is not None
 
 @contextmanager
 def owner_db(identity):
-    if not matches_owner_email(identity):
-        raise HTTPException(403,'Learning Studio is reserved for the owner.')
     with db(identity) as c:
         if not is_owner(c,identity[1]):
             raise HTTPException(403,'Learning Studio is reserved for the owner.')
@@ -117,8 +109,6 @@ def insert_entry(c,uid,kind,title,meta,passages):
 
 @router.get('/access')
 def access(identity=Depends(verified_identity)):
-    if not matches_owner_email(identity):
-        return clean_response({'owner':False})
     with db(identity) as c:
         return clean_response({'owner':is_owner(c,identity[1])})
 
@@ -127,7 +117,7 @@ def health(identity=Depends(verified_identity)):
     with owner_db(identity) as c:
         c.execute("SELECT 1 AS ok FROM information_schema.columns WHERE table_schema='jc_cloud' AND table_name='knowledge_sources' AND column_name='studio_metadata'")
         if not c.fetchone():raise HTTPException(503,'Learning Studio database not ready.')
-        return clean_response({'status':'ok','publishing_enabled':False,'website_import_enabled':False})
+        return clean_response({'status':'ok','publishing_enabled':False,'website_import_enabled':False,'automatic_private_indexing':True,'private_chat_reuse':True,'model_weight_training':False})
 
 @router.get('/library')
 def library(identity=Depends(verified_identity)):
@@ -154,7 +144,7 @@ def passages(ident:UUID,offset:int=Query(default=0,ge=0,le=20000),identity=Depen
 def teach(payload:Lesson,identity=Depends(verified_identity)):
     with owner_db(identity) as c:
         locked(c)
-        meta={'question':payload.question,'question_key':' '.join(payload.question.casefold().split()).rstrip(' ?!.'),
+        meta={'question':payload.question,'question_key':knowledge.key(payload.question),
               'answer':payload.answer,'source_note':payload.source_note}
         ident=insert_entry(c,identity[1],'lesson',payload.question,meta,[('Owner teaching entry','Question: '+payload.question+'\nAnswer: '+payload.answer)])
         return clean_response({'id':ident,'state':'draft'},201)
@@ -224,30 +214,12 @@ async def upload(request:Request,filename:str=Query(min_length=1,max_length=250)
     if not buf:raise HTTPException(422,'Empty document.')
     return await run_in_threadpool(store_upload,identity,filename,hashlib.sha256(buf).hexdigest(),bytes(buf),media)
 
-def query_words(q):
-    return list(dict.fromkeys(w for w in re.findall(r'[^\W_]+',q.casefold()) if w not in STOP and len(w)<=80))[:24]
-
 @router.post('/chat')
 def ask(payload:Search,identity=Depends(verified_identity)):
     with owner_db(identity) as c:
-        uid=identity[1]
-        key=' '.join(payload.question.casefold().split()).rstrip(' ?!.')
-        c.execute("""SELECT id,studio_metadata,status FROM jc_cloud.knowledge_sources
-            WHERE created_by=%s AND studio_metadata->>'kind'='lesson'
-            AND studio_metadata->>'question_key'=%s ORDER BY created_at DESC,id LIMIT 1""",(uid,key))
-        match=c.fetchone()
-        if match:
-            item=safe_item(match)
-            return clean_response({'answer':item['answer'],'state':item['state'],'sources':[]})
-        words=query_words(payload.question)
-        if not words:return clean_response({'answer':'Enter a specific topic to search your saved knowledge.','sources':[]})
-        # Lexemes are bound as values; quote_literal prevents tsquery syntax injection.
-        c.execute("""WITH q AS (SELECT string_agg(quote_literal(t),' | ')::tsquery AS query FROM unnest(%s::text[]) t)
-            SELECT s.title,s.status,k.locator,left(k.content,3000) AS text
-            FROM jc_cloud.knowledge_sources s JOIN jc_cloud.knowledge_chunks k ON k.source_id=s.id CROSS JOIN q
-            WHERE s.created_by=%s AND s.studio_metadata->>'kind' IN ('document','lesson') AND k.search_vector @@ q.query
-            ORDER BY ts_rank_cd(k.search_vector,q.query,32) DESC,s.id,k.chunk_no LIMIT 8""",(words,uid))
-        rows=c.fetchall()
-        sources=[{'citation_id':'S'+str(i+1),'filename':r['title'],'source_reference':r['locator'],'text':r['text']} for i,r in enumerate(rows)]
-        answer='Matching passages from your saved Learning Studio knowledge. Review the source text before relying on it.' if sources else 'No matching saved knowledge passage was found. Try a specific term.'
-        return clean_response({'answer':answer,'sources':sources})
+        result=knowledge.lookup(c,identity[1],payload.question,owner_verified=True)
+        if not result:
+            return clean_response({'answer':'No matching saved knowledge passage was found. Try a specific term.','sources':[]})
+        sources=[{'citation_id':'S'+str(i+1),'filename':r['filename'],
+                  'source_reference':r['source_reference'],'text':r['content']} for i,r in enumerate(result['sources'])]
+        return clean_response({'answer':result['answer'],'state':result.get('state'),'sources':sources})
