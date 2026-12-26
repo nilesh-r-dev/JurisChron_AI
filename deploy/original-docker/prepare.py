@@ -165,38 +165,146 @@ def copy_folder_plan(plan, source, destination):
         plan.append((p, destination / p.relative_to(source), None))
 
 
-def model_plan(root: Path):
-    """Read manifests and include only referenced content-addressed blobs."""
-    manifests = root / "manifests"
+def manifest_name(rel: Path) -> str:
+    """Turn a named manifest path into the Ollama API model name."""
+    if len(rel.parts) != 4:
+        raise RuntimeError(f"Unexpected Ollama manifest path: {rel}")
+    host, namespace, model, tag = rel.parts
+    host = re.sub(r"%3a", ":", host, flags=re.IGNORECASE).lower()
+    if host in {"registry.ollama.ai", "ollama.com"}:
+        prefix = "" if namespace == "library" else namespace + "/"
+    else:
+        prefix = host + "/" + namespace + "/"
+    return f"{prefix}{model}:{tag}"
+
+
+def api_model_digests(payload):
+    result = {}
+    for model in payload["models"]:
+        name = model["name"]
+        digest = model["digest"].lower().removeprefix("sha256:")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise RuntimeError("Invalid model inventory response")
+        if name in result and result[name] != digest:
+            raise RuntimeError(f"Ambiguous model digest for {name}")
+        result[name] = digest
+    return result
+
+
+def live_model_digests():
+    """Compare against the running local Ollama if available; never use a remote registry."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open("http://127.0.0.1:11434/api/tags", timeout=10) as response:
+            return api_model_digests(json.load(response))
+    except (OSError, ValueError):
+        return None
+
+
+def model_plan(root: Path, live=None):
+    """Preserve legacy AND v2 named manifests and all referenced blobs, byte for byte."""
     blobs = root / "blobs"
-    plan, found, copied_blobs = [], set(), {}
-    for p in sorted(tree_files(manifests)):
-        rel = p.relative_to(manifests)
-        if len(rel.parts) < 3:
-            raise RuntimeError(f"Unexpected Ollama manifest path: {rel}")
-        obj = json.loads(p.read_text(encoding="utf-8"))
+    stage = Path("private/ollama-models")
+    plan, found, copied_blobs, named = [], {}, set(), {}
+    required = {":".join(x) for x in REQUIRED_MODELS}
+    if live is not None and not required <= live.keys():
+        raise RuntimeError("Running Ollama does not list required original models: " +
+                           ", ".join(sorted(required - live.keys())))
+
+    # Newer Ollama writes manifests-v2 (ollama.com); it takes precedence over
+    # legacy manifests (registry.ollama.ai). Keep the original relative path.
+    for folder in ("manifests", "manifests-v2"):
+        directory = root / folder
+        if not directory.exists():
+            continue
+        for p in sorted(tree_files(directory)):
+            rel = p.relative_to(directory)
+            name = manifest_name(rel)
+            if name in named and named[name][0] == folder:
+                raise RuntimeError(f"Ambiguous named manifest for {name}")
+            named[name] = (folder, p, rel)
+
+    # A running server may expose a model whose named file is not visible to
+    # this process. For simple library model names only, use the exact manifest
+    # blob identified by the server's full digest, never model weights or a
+    # regenerated Modelfile. The original store is not modified.
+    if live is not None:
+        for name in sorted(live.keys() - named.keys()):
+            match = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9._-]*):([a-zA-Z0-9][a-zA-Z0-9._-]*)", name)
+            if not match:
+                continue
+            digest = live[name]
+            p = blobs / ("sha256-" + digest)
+            if not p.is_file() or linked(p):
+                continue
+            raw = p.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise RuntimeError(f"Manifest blob does not match running Ollama digest: {name}")
+            rel = Path("ollama.com") / "library" / match[1] / match[2]
+            named[name] = ("manifests-v2", p, rel)
+
+    def add_blob(digest, size=None):
+        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise RuntimeError("Unsupported Ollama blob digest")
+        filename = digest.replace(":", "-")
+        source = blobs / filename
+        check_file(source)
+        if size is not None and source.stat().st_size != size:
+            raise RuntimeError(f"Incomplete Ollama blob: {filename}")
+        if filename not in copied_blobs:
+            copied_blobs.add(filename)
+            plan.append((source, stage / "blobs" / filename, digest.split(":")[1]))
+        return source
+
+    def visit(obj, stack=()):
+        if not isinstance(obj, dict):
+            raise RuntimeError("Invalid Ollama manifest structure")
+        if "manifests" in obj:
+            if obj.get("schemaVersion") != 2 or not isinstance(obj["manifests"], list) or not obj["manifests"]:
+                raise RuntimeError("Invalid Ollama manifest list")
+            for child in obj["manifests"]:
+                if not isinstance(child, dict):
+                    raise RuntimeError("Invalid Ollama manifest list entry")
+                if child.get("digest") and not child.get("config") and not child.get("layers"):
+                    digest = child["digest"]
+                    if digest in stack or len(stack) >= 8:
+                        raise RuntimeError("Cyclic or excessively nested Ollama manifests")
+                    source = add_blob(digest, child.get("size"))
+                    raw = source.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != digest.split(":")[1]:
+                        raise RuntimeError("Manifest reference digest does not match")
+                    visit(json.loads(raw), stack + (digest,))
+                else:
+                    visit(child, stack)
+            return
         if obj.get("schemaVersion") != 2 or not isinstance(obj.get("layers"), list):
-            raise RuntimeError(f"Invalid Ollama manifest: {rel}")
-        found.add(tuple(rel.parts[-2:]))
-        plan.append((p, Path("private/ollama-models/manifests") / rel, None))
-        for item in [obj["config"], *obj["layers"]]:
-            digest = item["digest"]
-            if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-                raise RuntimeError("Unsupported Ollama blob digest")
-            filename = digest.replace(":", "-")
-            source = blobs / filename
-            check_file(source)
-            if "size" in item and source.stat().st_size != item["size"]:
-                raise RuntimeError(f"Incomplete Ollama blob: {filename}")
-            if filename not in copied_blobs:
-                copied_blobs[filename] = True
-                plan.append((source, Path("private/ollama-models/blobs") / filename,
-                             digest.split(":")[1]))
-    missing = REQUIRED_MODELS - found
+            raise RuntimeError("Unsupported Ollama manifest")
+        config = obj.get("config")
+        if not isinstance(config, dict):
+            raise RuntimeError("Missing Ollama manifest config")
+        for item in [config, *obj["layers"]]:
+            add_blob(item["digest"], item.get("size"))
+
+    for name, (folder, p, rel) in sorted(named.items()):
+        raw = p.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if live is not None and live.get(name) != digest:
+            raise RuntimeError(f"Model file does not match running Ollama digest: {name}")
+        if folder == "manifests-v2":
+            # V2 stores the manifest document itself in the content-addressed blob store.
+            add_blob("sha256:" + digest, len(raw))
+        found[name] = digest
+        plan.append((p, stage / folder / rel, digest))
+        visit(json.loads(raw))
+        print(f"Verified named model: {name} ({folder}, {digest[:12]})", flush=True)
+
+    missing = required - found.keys()
     if missing:
-        raise RuntimeError("Required installed model manifests missing: " +
-                           ", ".join(":".join(x) for x in sorted(missing)))
-    return plan, sorted(":".join(x) for x in found)
+        raise RuntimeError("Required installed model manifests missing: " + ", ".join(sorted(missing)))
+    if live is not None and live.keys() != found.keys():
+        raise RuntimeError("Model names differ between Ollama and on-disk manifests: " +
+                           ", ".join(sorted(live.keys() ^ found.keys())))
+    return plan, found
 
 
 def source_plan(root):
@@ -305,7 +413,11 @@ def main():
     for rel in ("dataset/processed/training_data.csv", "dataset/processed/testing_data.csv"):
         check_file(root / rel)
         plan.append((root / rel, Path("private") / rel, None))
-    models, model_names = model_plan(ollama)
+    live = live_model_digests()
+    if live is None:
+        print("Local Ollama API not reachable; source manifests will still be hash-checked.")
+    models, model_digests = model_plan(ollama, live)
+    model_names = sorted(model_digests)
     plan.extend(models)
     python_files = [src for src, dest, _ in plan
                     if src.suffix == ".py" and
@@ -346,7 +458,7 @@ def main():
             with dest.open("rb") as f:
                 copied_digest = hashlib.file_digest(f, "sha256").hexdigest()
             if copied_digest != digest:
-                raise RuntimeError(f"Model copy verification failed: {src.name}")
+                raise RuntimeError(f"Model or manifest copy verification failed: {src.name}")
         if index == len(plan) or index % 100 == 0 or digest is not None:
             print(f"Copied {index}/{len(plan)} files", flush=True)
     # Change only the copied source's platform-specific OCR executable.
@@ -388,6 +500,12 @@ def main():
             if attempt == 9:
                 raise RuntimeError("Containers started but local HTTP check failed; inspect compose logs.") from exc
             time.sleep(3)
+    verification = run(["docker", "compose", "exec", "-T", "backend", "python", "-c",
+                        "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=10).read().decode())"],
+                       target, True)
+    if api_model_digests(json.loads(verification)) != model_digests:
+        raise RuntimeError("Docker Ollama inventory/digests differ from the original. Do not use the staged model until checked.")
+    print("PASS: all Docker Ollama model names and full SHA-256 manifest digests match the original.")
     run(["docker", "compose", "exec", "-T", "ollama", "ollama", "list"], target)
     print("Open http://127.0.0.1:5173 in your browser.")
     print("Test original login, case list, document, chat, report, OCR, Learning Studio and duration prediction.")
