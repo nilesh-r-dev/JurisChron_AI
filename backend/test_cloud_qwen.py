@@ -38,6 +38,15 @@ class HostedTests(unittest.TestCase):
         self.assertNotIn('gsk_fixture',json.dumps(body))
         self.assertIn('Public fixture text',json.dumps(body))
         self.assertFalse(body['stream'])
+    def test_detailed_prompt_uses_bounded_evidence(self):
+        source={**PUBLIC,'content':'A'*1799+'Z'+'NOT_SENT'}
+        msgs=qwen.make_messages('Explain in detail',[source],[],False,False)
+        self.assertIn('conditions, exceptions',msgs[0]['content'])
+        self.assertIn('do not repeat the same answer verbatim',msgs[0]['content'])
+        evidence=json.loads(msgs[1]['content'])['EVIDENCE'][0]['content']
+        self.assertEqual(len(evidence),1800)
+        self.assertTrue(evidence.endswith('Z'))
+        self.assertNotIn('NOT_SENT',evidence)
     @patch.object(qwen,'build_opener')
     def test_private_requires_server_flag(self,opener):
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True):
@@ -93,3 +102,4 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(opener.return_value.open.call_count,1)
 
 if __name__=='__main__':unittest.main()
+
