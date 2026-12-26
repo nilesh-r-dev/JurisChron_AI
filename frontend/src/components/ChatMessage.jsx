@@ -109,7 +109,7 @@ export default function ChatMessage({ message }) {
 
           <strong>JurisChron AI</strong>
 
-          {data.status === "unavailable" && <small>Temporarily unavailable</small>}
+          {!data.cloud && data.status === "unavailable" && <small>Temporarily unavailable</small>}
 
         </div>
 

@@ -84,7 +84,7 @@ export default function LearningStudio({cloudApi}={}){
       setFiles(failed);
       if(fileInput.current)fileInput.current.value='';
       try{await refresh();}
-      catch(err){messages.push('Library refresh failed. Click Refresh when the backend is online.');}
+      catch(err){messages.push('Could not refresh the library. Please try again.');}
       setNotice(saved+' saved as drafts; '+duplicates+' already in library; '+failed.length+' failed.'
         +(warnings.length?'\n'+warnings.join('\n'):''));
       if(messages.length)setError(messages.join('\n'));

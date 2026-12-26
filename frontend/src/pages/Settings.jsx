@@ -1,4 +1,5 @@
 import ThemePicker from "../components/ThemePicker";
+import { AiPrivacyText } from "../components/AiPrivacy";
 import { useState } from "react";
 import Markdown from "../components/WorkspaceMarkdown";
 import remarkGfm from "remark-gfm";
@@ -64,7 +65,18 @@ export default function Settings({ ui }) {
 
       </div>
 
-      <div className="dashboard-panel">
+      {ui.cloud&&<div className="dashboard-panel">
+        <h2>AI privacy</h2>
+        <AiPrivacyText/>
+        {ui.learningOwner===true&&<details className="ai-privacy-control">
+          <summary>Service status</summary>
+          <div className="service-row"><span>Workspace</span><small>{ui.online===null?"Checking":ui.online?"Ready":"Unavailable"}</small></div>
+          <div className="service-row"><span>AI responses</span><small>{ui.workerOnline===null?"Checking":ui.workerOnline?"Ready":"Unavailable"}</small></div>
+          <button className="outline" disabled={ui.busy} onClick={ui.refresh}>Refresh status</button>
+        </details>}
+      </div>}
+
+      {!ui.cloud&&<div className="dashboard-panel">
 
         <h2>Backend Connection</h2>
 
@@ -92,9 +104,9 @@ export default function Settings({ ui }) {
           Check backend again
         </button>
 
-      </div>
+      </div>}
 
-      <div className="dashboard-panel">
+      {!ui.cloud&&<div className="dashboard-panel">
 
         <h2>Multilingual Test</h2>
 
@@ -103,7 +115,7 @@ export default function Settings({ ui }) {
           This test does not change your saved chats.
         </p>
 
-        {ui.cloud?<p>Multilingual testing is unavailable.</p>:<form className="research-card" onSubmit={test}>
+        <form className="research-card" onSubmit={test}>
 
           <select
             aria-label="Answer language"
@@ -138,7 +150,7 @@ export default function Settings({ ui }) {
             {busy ? "Generating..." : "Test answer"}
           </button>
 
-        </form>}
+        </form>
 
         {error && <p className="error">{error}</p>}
 
@@ -180,7 +192,7 @@ export default function Settings({ ui }) {
 
         )}
 
-      </div>
+      </div>}
 
     </section>
   );

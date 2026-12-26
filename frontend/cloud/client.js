@@ -17,10 +17,10 @@ export async function request(path, { session, method = 'GET', json, file, downl
   let r
   try {
     r = await fetch(path, { method, headers, body: file ?? (json === undefined ? undefined : JSON.stringify(json)), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(115000) })
-  } catch { throw new Error('Unable to reach the cloud backend. The free service may be waking up; retry shortly.') }
+  } catch { throw new Error('Could not connect. Please try again shortly.') }
   if (!r.ok) {
     const errors = {401:'Your session is no longer valid. Sign out and sign in again.',403:'This record is not available to your account.',404:'The requested record was not found.',409:'The workspace limit was reached or the file could not be stored.',413:'The file is too large.',415:'Only PDF, DOCX and TXT are supported.',422:'Please check your input or file format.',429:'Too many requests. Wait briefly before retrying.'}
-    throw new Error(errors[r.status] ?? 'The cloud service is temporarily unavailable. Please retry.')
+    throw new Error(errors[r.status] ?? 'Could not complete your request. Please retry.')
   }
   if (download) {
     if (!r.headers.get('content-type')?.startsWith('application/octet-stream')) throw new Error('Unexpected download response.')
@@ -31,7 +31,7 @@ export async function request(path, { session, method = 'GET', json, file, downl
 }
 export async function cloudClient() {
   const config = await request('/api/auth/config')
-  if (config.configured !== true || config.provider !== 'supabase' || config.url !== PROJECT || !/^sb_publishable_[A-Za-z0-9_-]{10,250}$/.test(config.publishable_key)) throw new Error('Cloud authentication is not configured.')
+  if (config.configured !== true || config.provider !== 'supabase' || config.url !== PROJECT || !/^sb_publishable_[A-Za-z0-9_-]{10,250}$/.test(config.publishable_key)) throw new Error('Sign-in is temporarily unavailable. Please try again.')
   const client = createClient(PROJECT, config.publishable_key, {
     auth: { flowType:'pkce', persistSession:true, autoRefreshToken:true, detectSessionInUrl:false, storageKey:'jc-cloud-auth-v1' },
   })
@@ -47,7 +47,7 @@ export async function startGoogleSignIn(client, origin, key = clientKeys.get(cli
     if (!response.ok) throw new Error('Provider check failed')
     settings = await response.json()
   } catch { throw new Error('Google sign-in could not be checked. Please retry shortly.') }
-  if (settings.external?.google !== true) throw new Error('Google sign-in is not enabled on the cloud server yet. Please use email registration once email delivery is configured.')
+  if (settings.external?.google !== true) throw new Error('Google sign-in is not enabled. Use email sign-in instead if you have a password.')
   const {error} = await client.auth.signInWithOAuth({provider:'google',options:{redirectTo:origin+'/',queryParams:{prompt:'select_account'}}})
   if (error) throw new Error(authError(error))
 }

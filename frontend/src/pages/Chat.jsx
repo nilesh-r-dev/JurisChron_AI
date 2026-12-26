@@ -1,5 +1,6 @@
 import { useMemberWorkspace } from "../hooks/useWorkspaceApi";
 import VoiceInput from "../components/VoiceInput";
+import AiPrivacy from "../components/AiPrivacy";
 import BrandLogo from "../components/BrandLogo";
 import { useChat } from "../hooks/useChat";
 import { useEffect, useRef } from "react";
@@ -151,7 +152,7 @@ export default function Chat() {
             }}
           />
 
-          <div className="composer-actions">
+          <div className={"composer-actions"+(ui.cloud?" cloud-composer-actions":"")}>
           {/* JC_CHAT_VOICE_V1 */}
           <VoiceInput
             value={ui.question}
@@ -184,22 +185,21 @@ export default function Chat() {
               <Paperclip size={21} />
             </button>
 
-            <small>Upload creates a new case</small>
+            {!ui.cloud&&<small>Upload creates a new case</small>}
 
-            {ui.cloud&&<button type="button" className="outline cloud-source-send" disabled={ui.busy || ui.waiting || !ui.question.trim()} onClick={()=>ui.send(ui.question, false)} title="Search sources without sending to Ollama">Search sources</button>}
+            {ui.cloud&&<button type="button" className="outline cloud-source-send" disabled={ui.busy || ui.waiting || !ui.question.trim()} onClick={()=>ui.send(ui.question, false)} title="Search sources without AI processing">Search sources</button>}
             <button
               className={"primary send"+(ui.cloud?" cloud-ai-send":"")}
               disabled={ui.busy || ui.waiting || !ui.question.trim()}
               aria-label={ui.cloud?"Ask AI":"Send question"}
-              aria-describedby={ui.cloud?"jc-ai-processing":undefined}
-              title={ui.cloud?"Ask AI using the owner's Ollama computer":"Send question"}
+              title={ui.cloud?"Ask AI":"Send question"}
             >
               <Send size={18} />{ui.cloud&&<span>Ask AI</span>}
             </button>
 
           </div>
 
-        {ui.cloud&&<small id="jc-ai-processing" className="cloud-original-consent">Ask AI processes your question and relevant case/chat context on the owner's Ollama computer.</small>}
+        {ui.cloud&&<AiPrivacy/>}
         </form>
 
         {!ui.cloud&&<small>AI-assisted research. Verify important facts and legal sources.</small>}

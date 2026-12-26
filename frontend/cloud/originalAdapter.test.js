@@ -9,7 +9,7 @@ test('private cloud routes and default no worker consent',async()=>{
  assert.deepEqual(calls[0],[ '/api/member/chat/sessions/'+id+'/turns',{method:'POST',json:{question:'hello',use_ollama:false}}])
  await api('/chat/memory','POST',{session_id:id,question:'hello',use_ollama:true})
  assert.equal(calls[1][1].json.use_ollama,true)
- await assert.rejects(api('/learning/admin'),/not connected/)
+ await assert.rejects(api('/learning/admin'),/not available/)
  await assert.rejects(api('/chat/memory','POST',{session_id:'../other',question:'hi'}),/Invalid/)
  assert.equal(calls.length,2)
 })
@@ -43,7 +43,7 @@ test('Learning Studio adapter uses explicit authenticated routes', async()=>{
  assert.deepEqual(calls.map(x=>x[0]),['/api/learning/library','/api/learning/lessons','/api/learning/documents/'+id+'/passages?offset=25','/api/learning/library/document/'+id,'/api/learning/documents?filename=fixture.txt'])
  assert.equal(calls[4][1].file.name,'fixture.txt')
  await assert.rejects(api('/learning/documents/'+id+'/passages?offset=-1'),/Invalid/)
- await assert.rejects(api('/learning/website-import','POST',{url:'https://example.test'}),/not connected/)
+ await assert.rejects(api('/learning/website-import','POST',{url:'https://example.test'}),/not available/)
 })
 
 test('public library search uses the authenticated shared route and keeps source links',async()=>{
@@ -56,4 +56,14 @@ test('public library search uses the authenticated shared route and keeps source
  assert.equal(result.sources[0].text,'Fixture')
  assert.equal(result.sources[0].source_reference,'Article 191 · PDF page 3')
  assert.equal(result.sources[0].document_id,undefined)
+})
+
+test('only deployment-status messages are simplified, not evidence or authored answers',()=>{
+ const prefix='Ollama is offline. These passages are directly retrieved from your selected case.'
+ const body='\n\n[S1] Original passage mentions Ollama.\n\nReview original records.'
+ const t=shapeTurn({id,status:'retrieved',answer:prefix+body,sources:[]})
+ assert.equal(t.answer,'Retrieved case passages (no generated answer).'+body)
+ assert.equal(shapeTurn({id,status:'unavailable',answer:'Ollama worker offline or not configured.'}).answer,'Could not generate a response. Please try again.')
+ assert.equal(shapeTurn({id,status:'draft',answer:'Ollama is not running.'}).answer,'Ollama is not running.')
+ assert.equal(shapeTurn({id,status:'running',answer:'Waiting for your Ollama worker…'}).answer,'Generating response…')
 })

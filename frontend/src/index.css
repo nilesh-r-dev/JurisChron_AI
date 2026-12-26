@@ -1083,12 +1083,19 @@ select {
 }
 
 
-.cloud-original-consent{font-size:12px;color:var(--muted);display:flex;align-items:flex-start;gap:8px;margin:8px 0}.cloud-original-consent input{width:16px;height:16px;flex:none}
+
 
 .cloud-original-notice{font-size:12px;color:var(--muted);padding:5px 16px;border-bottom:1px solid var(--line);flex-shrink:0}
 
 .cloud-original-doc-manager{margin:12px clamp(12px,3vw,30px) 0;max-height:35vh;overflow:auto;flex-shrink:0}
 
 /* Compact explicit AI and source-search actions; no extra consent checkbox. */
-.cloud-ai-send{width:auto;min-width:94px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.cloud-source-send{white-space:nowrap;font-size:12px;margin-left:auto}.cloud-original-consent{margin:5px 0 0;line-height:1.35}
+.cloud-ai-send{width:auto;min-width:94px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.cloud-source-send{white-space:nowrap;font-size:12px;margin-left:auto}
 @media(max-width:520px){.cloud-source-send{margin-left:0}.composer-actions{flex-wrap:wrap}.cloud-ai-send{min-width:88px}}
+
+/* Keep the privacy disclosure accessible without repeating it in every chat. */
+.cloud-composer-actions{flex-wrap:wrap}
+.ai-privacy-control{color:var(--muted);font-size:12px;margin-top:4px}
+.ai-privacy-control summary{width:max-content;max-width:100%;cursor:pointer}
+.ai-privacy-control summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
+.ai-privacy-text{line-height:1.5;margin:6px 0;color:var(--muted);font-size:13px;text-align:left}

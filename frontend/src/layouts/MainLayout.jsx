@@ -42,14 +42,14 @@ export default function MainLayout({ ui, children }) {
 
           <div className="header-actions"><AccountControl />
 
-            <div className="connection">
+            {!ui.cloud&&<div className="connection">
               <span className={ui.online ? "online" : ""} />
               {ui.online === null
                 ? "Checking backend"
                 : ui.online
                   ? "Backend online"
                   : "Backend offline"}
-            </div>
+            </div>}
 
             {ui.chatPage && ui.active && (
               <>
