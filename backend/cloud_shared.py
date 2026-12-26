@@ -3,7 +3,7 @@ The existing verified-session transaction is supplied by callers. No new grants.
 """
 import re
 from urllib.parse import urlsplit
-from backend.cloud_case_summary import is_followup
+from backend.cloud_case_summary import is_followup, safe_md, trim, sentences, complete_text
 
 STOP=set('a an the it its i me my about what which why how when where who tell give explain simple language please is are was were be been being of in on by to from for with that this these those and or can could would should do does did find search law legal judgment judgments case cases statute statutory section article above previous again more'.split())
 ACTS={
@@ -30,8 +30,21 @@ ACTS={
  'CompaniesAct':r'companies act',
  'IBC':r'ibc|insolvency and bankruptcy code',
  'RTIAct':r'right to information act|rti act',
+ 'MotorVehiclesAct':r'motor vehicles? act|mva',
+ 'CommercialCourtsAct':r'commercial courts? act',
+ 'FamilyCourtsAct':r'family courts? act',
+ 'IndianSuccessionAct':r'indian succession act',
+ 'DomesticViolenceAct':r'protection of women from domestic violence act|domestic violence act',
+ 'MaharashtraRentControlAct':r'maharashtra rent control act',
+ 'MediationAct':r'mediation act',
+ 'RegistrationAct':r'registration act',
+ 'SaleOfGoodsAct':r'sale of goods act',
+ 'SpecialMarriageAct':r'special marriage act',
+ 'RERA':r'real estate (?:regulation and development )?act|rera',
+ 'LegalServicesAct':r'legal services authorities act',
+ 'SCSTAct':r'(?:sc[/ &]+st|scheduled castes and scheduled tribes)(?: prevention of atrocities)? act',
 }
-LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque dishonou?r)\b|कायदा|कलम|धारा|न्यायालय',re.I)
+LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque (?:dishonou?r|bounce)|traffic rules?|driving rules?|road traffic|motor vehicles?|fundamental duties|constitutional rights)\b|कायदा|कलम|धारा|न्यायालय',re.I)
 FOLLOW=re.compile(r'\b(?:above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',re.I)
 NUMBER=r'([1-9][0-9]{0,2}[a-z]{0,3})(?![a-z0-9])'
 MARK=r'(?:sections?|sec\.?|articles?|art\.?)'
@@ -73,7 +86,30 @@ def exact_ref(q):
 def words(q):
     for a in act_names(q):q=re.sub(r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)',' ',q,flags=re.I)
     return list(dict.fromkeys(w.casefold() for w in re.findall(r'[^\W_]+',q,re.UNICODE)
-                              if 2<=len(w)<=60 and w.casefold() not in STOP))[:12]
+                              if 2<=len(w)<=60 and w.casefold() not in STOP and w.casefold() not in QUERY_FILLER))[:12]
+
+# Retrieval should match the subject, not instructions about answer length.
+QUERY_FILLER=set("detail details detailed exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question".split())
+TOPIC_TRAFFIC=re.compile(r'\b(?:traffic rules?|driving rules?|road traffic rules?)\b',re.I)
+
+def topic(question):
+    # A broad natural-language overview maps to existing official provisions;
+    # a specific request never silently changes its Act or section.
+    if exact_ref(question) is not None:
+        return None
+    cleaned=re.sub(TOPIC_TRAFFIC,' ',question)
+    if TOPIC_TRAFFIC.search(question) and not (set(words(cleaned))-{'india','indian','basic','important','common','general','main','road','safety'}):
+        return ('MotorVehiclesAct',('112','119','129','185','194B'))
+    if re.search(r'\bbreach of contract\b',question,re.I) and re.search(r'\b(?:damages|remed(?:y|ies)|compensation)\b',question,re.I) and not act_names(question):
+        return ('ContractAct',('73','74','75'))
+    if re.search(r'\bcheque (?:bounce|bouncing|dishonou?r)\b',question,re.I):
+        rest=re.sub(r'\bcheque (?:bounce|bouncing|dishonou?r)\b',' ',question,flags=re.I)
+        if not (set(words(rest))-{'india','indian','punishment','penalty','offence','offense','legal','consequences'}):
+            return ('NegotiableInstrumentsAct',('138',))
+    return None
+
+def is_legal(question):
+    return bool(LEGAL.search(question) or act_names(question) or exact_ref(question) or topic(question))
 
 OVERVIEW_TERMS=set("define definition meaning means full form stands stand introduction introduce overview brief briefly basics basic summary summarize summarise detail details explain describe".split())
 
@@ -90,7 +126,7 @@ def question_context(question,history):
             prior=old.get('question','')
             if is_followup(prior):continue
             if LEGAL.search(prior) or act_names(prior):
-                return prior[:500]+' '+question
+                return prior[:500]
             break
     return question
 
@@ -107,6 +143,7 @@ def search(c,question,mode='all'):
     if ref is False:return []
     terms=words(question)
     overview=overview_act(question) if mode!='judgment' and ref is None else None
+    mapped=topic(question) if mode!='judgment' and ref is None else None
     params=[]
     sql=SELECT+PUBLIC_WHERE
     if ref:
@@ -114,6 +151,10 @@ def search(c,question,mode='all'):
         label='Article' if act=='Constitution' else 'Section'
         sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE %s ORDER BY k.chunk_no LIMIT 5"
         params=[act+'.pdf',label+' '+number+' · PDF page %']
+    elif mapped:
+        act,numbers=mapped
+        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE ANY(%s) ORDER BY k.chunk_no LIMIT 8"
+        params=[act+'.pdf',['Section '+n+' · PDF page %' for n in numbers]]
     elif overview:
         # Statute-name-only questions retrieve a verified introductory page.
         # IPC overview also retrieves BNS repeal/savings, rather than presenting IPC as universally current law.
@@ -126,8 +167,9 @@ def search(c,question,mode='all'):
     else:
         if not terms:return []
         # AND first: no arbitrary single-word matches to a multi-word question.
-        sql+=" AND k.locator LIKE 'PDF page %%' AND k.search_vector @@ plainto_tsquery('simple',%s)"
-        params=[' '.join(terms)]
+        # Search page text and named judgments (titles can be absent from later pages).
+        sql+=" AND k.locator LIKE 'PDF page %%' AND (k.search_vector @@ plainto_tsquery('simple',%s) OR (s.source_type='judgment' AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)))"
+        params=[' '.join(terms),' '.join(terms)]
         if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
         elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
         acts=act_names(question)
@@ -137,13 +179,52 @@ def search(c,question,mode='all'):
         sql+=" ORDER BY ts_rank_cd(k.search_vector,plainto_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 8"
         params.append(' '.join(terms))
     c.execute(sql,tuple(params))
+    rows=c.fetchall()
+    ni138=(ref==('NegotiableInstrumentsAct','138') or mapped==('NegotiableInstrumentsAct',('138',)))
+    if not rows and ni138:
+        c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+            AND lower(s.studio_metadata->>'legacy_id')='negotiableinstrumentsact.pdf'
+            AND k.locator='PDF page 28' AND k.content ~ %s ORDER BY k.chunk_no LIMIT 1""",
+            (r'(?in)^[[:space:]]*138[.][[:space:]]+Dishonour of cheque',))
+        rows=c.fetchall()
+    # Match inflections and alternative phrasings only if the exact query found
+    # nothing. Require at least two terms and a majority of meaningful terms;
+    # never invent a match to a missing exact Act/section.
+    if not rows and not ref and not mapped and not overview and len(terms)>=2:
+        # The indexed OR prefilter limits work; the per-term count prevents
+        # generic one-word matches. English stemming is restricted to these
+        # already-matching candidates.
+        joined=' OR '.join(terms)
+        threshold=max(2,(len(terms)*2+2)//3)
+        sql=SELECT+PUBLIC_WHERE+""" AND k.locator LIKE 'PDF page %%'
+          AND k.search_vector @@ websearch_to_tsquery('simple',%s)
+          AND (SELECT count(*) FROM unnest(%s::text[]) AS q(term)
+               WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term)
+                 AND numnode(plainto_tsquery('english',q.term))>0) >= %s"""
+        params=[joined,terms,threshold]
+        if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
+        elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
+        acts=act_names(question)
+        if acts and mode!='judgment':
+            sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
+            params.append([a.lower()+'.pdf' for a in acts])
+        sql+=" ORDER BY (SELECT count(*) FROM unnest(%s::text[]) q(term) WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) DESC,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 6"
+        params.extend([terms,joined])
+        c.execute(sql,tuple(params))
+        rows=c.fetchall()
     out=[]
-    for row in c.fetchall():
+    for row in rows:
         r=dict(row)
         if not official(r['source_url']):continue
         if r['source_type'] not in ('law','judgment'):continue
         r['source_kind']='public_'+r.pop('source_type')
-        r['content']=clip(r['content'],terms,bool(ref))
+        if ni138 and r['source_reference']=='PDF page 28':
+            start=re.search(r'^\s*138[.]\s+Dishonour of cheque',r['content'],re.I|re.M)
+            if not start:continue
+            body=r['content'][start.start():]
+            end=re.search(r'^\s*139[.]\s+',body,re.M)
+            r['content']=body[:end.start()] if end else body
+        r['content']=clip(r['content'],terms,bool(ref or mapped))
         match=re.search(r'PDF page (\d+)',r['source_reference'] or '')
         r['page_no']=int(match.group(1)) if match else None
         out.append(r)
@@ -165,6 +246,19 @@ def answer(question,sources):
             return (f"IPC stands for the Indian Penal Code, 1860. It was India's general criminal code, covering offences and punishments. [S{ipc}]\n\n"
                     f"The Bharatiya Nyaya Sanhita, 2023 (BNS) repealed the IPC under section 358, with savings for specified earlier matters. [S{bns}] "
                     "Which law applies depends on the dates and circumstances. Check the applicable provision and commencement date.")
-    return ('Relevant public legal source excerpts:\n\n'+
-            '\n\n'.join(f"[S{i+1}] {s['filename']} — {s['source_reference']}\n{s['content']}" for i,s in enumerate(sources))+
-            '\n\nVerify the complete source, amendments, commencement date and case facts. Extracts are not a current legal opinion or a determination of liability.')
+    terms=set(words(question))
+    exact=bool(exact_ref(question) or topic(question))
+    excerpts=[]
+    for i,s in enumerate(sources,1):
+        body=s.get('content','')
+        parts=sentences(complete_text(body))
+        if exact or not parts:
+            passage=trim(body,850)
+        else:
+            top=sorted(enumerate(parts),key=lambda item:(-len(terms & set(words(item[1]))),item[0]))[:2]
+            passage=' '.join(p for _,p in sorted(top)) if top else body
+            passage=trim(passage,650)
+        excerpts.append(f"- **{safe_md(s['filename'])} — {safe_md(s['source_reference'] or '')}:** {safe_md(passage)} [S{i}]")
+    return ('### Relevant legal source excerpts\n\n'+'\n\n'.join(excerpts)+
+            '\n\nOpen the cited sources for the complete wording, amendments and context. These excerpts are not a determination of liability.')
+
