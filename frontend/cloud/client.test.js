@@ -28,7 +28,7 @@ test('API sends bearer, never credentials in URLs, rejects anonymous',async()=>{
  }finally{globalThis.fetch=old}
 })
 test('authentication errors are sanitized',()=>{
- assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password. If this is your first time on the cloud website, create a new account.')
+ assert.equal(authError({code:'invalid_credentials',message:'private details'}),'Incorrect email or password. If you registered with Google, use Continue with Google. To set or reset a JurisChron password, choose Forgot password.')
  assert.ok(!authError({message:'private details'}).includes('private details'))
 })
 

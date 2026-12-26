@@ -34,12 +34,8 @@ export default function App() {
   const api=useWorkspaceApi(), member=useMemberWorkspace();
   const account=useWorkspaceAccount(), cloud=!!account?.cloud;
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
-  const [consent,setConsent]=useState(null);
-  function enableAI() {
-    const allowed=window.confirm("Enable AI answers for this signed-in session? Your questions, relevant document excerpts and recent chat history will be sent to the service owner’s laptop for JurisChron AI processing. You can turn AI answers off at any time. Choose Cancel to use source search only.");
-    setConsent(allowed);
-    return allowed;
-  }
+  // Explicit opt-in for the signed-in workspace; no blocking browser dialog.
+  const [consent,setConsent]=useState(false);
   const [workerOnline,setWorkerOnline]=useState(null);
 
   const [sessions, setSessions] = useState([]);
@@ -212,7 +208,7 @@ export default function App() {
     if (!q || waiting) return;
     if(lock.current)return;
     const isReport=cloud && /\b(?:generate|make|create|download|export)\b.*\b(?:pdf|report)\b/i.test(q);
-    const useOllama=cloud&&!isReport&&(consent===null?enableAI():consent===true);
+    const useOllama=cloud&&!isReport&&consent===true;
 
     run(async () => {
 
@@ -359,7 +355,7 @@ export default function App() {
 })[location.pathname] || active?.title || "New conversation";
 
   const ui = {
-    cloud,learningOwner:account?.learningOwner,consent,setConsent,enableAI,workerOnline,waiting,
+    cloud,learningOwner:account?.learningOwner,consent,setConsent,workerOnline,waiting,
     voiceContextRevision,
     sessions,
     totalChats,

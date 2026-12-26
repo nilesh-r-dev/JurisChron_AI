@@ -196,7 +196,7 @@ export default function Chat() {
 
           </div>
 
-        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent===true} disabled={ui.busy||ui.waiting} onChange={e=>e.target.checked?ui.enableAI():ui.setConsent(false)}/> AI answers</label>}
+        {ui.cloud&&<label className="cloud-original-consent"><input type="checkbox" checked={ui.consent===true} disabled={ui.busy||ui.waiting} onChange={e=>ui.setConsent(e.target.checked)}/><span>AI answers <small>· Sends questions, relevant case excerpts and recent chat to the owner's Ollama computer.</small></span></label>}
         </form>
 
         {!ui.cloud&&<small>AI-assisted research. Verify important facts and legal sources.</small>}
