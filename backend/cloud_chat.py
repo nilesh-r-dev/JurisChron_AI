@@ -134,12 +134,15 @@ def retrieve(token,case_id,question,history):
         # Prioritize the requested date; include broad context for timelines.
         query=' '.join(d.strftime('%d %B %Y')+' '+d.isoformat() for d in dates)
         found=lookup(query,False)
-        if broad or not found:
-            targeted=[x for x in found if set(case_summary.requested_dates(x.get('content','')))&set(dates)]
+        targeted=[x for x in found if set(case_summary.requested_dates(x.get('content','')))&set(dates)]
+        if broad or not targeted:
             rest=lookup('',True)
-            found=targeted+rest+found
+            # Exact dates in the overview must also outrank merely similar words.
+            found=targeted+[x for x in rest if set(case_summary.requested_dates(x.get('content','')))&set(dates)]+rest+found
+        else:
+            found=targeted+found
     else:
-        query=focus
+        query=' '.join(sorted(case_summary.terms(focus))) or focus
         found=lookup(query,broad)
         if not found and case_summary.is_followup(question):
             found=lookup('',True)
@@ -265,10 +268,11 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         query=shared.question_context(payload.question,history)
         if not s['case_id'] and case_summary.is_followup(payload.question) and focus!=payload.question:
             prior=next((h for h in reversed(history) if h.get('question')==focus),None)
-            if prior and (prior.get('status')=='draft' or shared.LEGAL.search(focus) or shared.act_names(focus)):
+            if prior and (prior.get('status')=='draft' or shared.is_legal(focus)):
                 query=focus+'\nFollow-up: '+payload.question
-        legal_general=not case_context and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
-        public_sources=shared.search(c,query) if legal_general else []
+        retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
+        legal_general=not case_context and shared.is_legal(retrieval_query)
+        public_sources=shared.search(c,retrieval_query) if legal_general else []
         learned=saved=None
         private_followup=bool(not s['case_id'] and case_summary.is_followup(payload.question)
             and any(any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or [])) for h in history))
@@ -321,7 +325,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 status='retrieved' if sources else 'not_found'
                 answer=case_summary.summarize(payload.question,sources,focus)
             if not sources and legal_general:
-                status,answer='not_found',shared.answer(query,[])
+                status,answer='not_found',shared.answer(retrieval_query,[])
             elif not sources and not case_context and status!='ok':
                 if payload.use_ollama and qwen.provider()=='groq' and s['case_id'] and not allow_private:
                     answer='No matching source was found. Start a general conversation to ask this question, or use case document search.'
@@ -339,9 +343,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         try:
             model_question=query if not s['case_id'] and case_summary.is_followup(payload.question) else payload.question
             text=qwen.generate(model_question,sources,[],False,False)
-            status,answer=checked_answer(text,sources,payload.question,False)
+            status,answer=checked_answer(text,sources,retrieval_query,False)
         except qwen.HostedError as exc:
-            status,answer=checked_answer('',sources,payload.question,True)
+            status,answer=checked_answer('',sources,retrieval_query,True)
             if not sources:
                 if exc.kind=='rate_limited':
                     answer='AI usage limit reached. Please try again later.'
@@ -426,3 +430,4 @@ def complete(payload:CompleteInput):
         c.execute('UPDATE jc_cloud.turns SET status=%s,answer=%s WHERE owner_id=%s AND id=%s',(status,answer,job['owner_id'],job['id']))
     _last_worker=time.monotonic()
     return clean_response({'saved':True})
+
