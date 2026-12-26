@@ -3,6 +3,7 @@ The existing verified-session transaction is supplied by callers. No new grants.
 """
 import re
 from urllib.parse import urlsplit
+from backend.cloud_case_summary import is_followup
 
 STOP=set('a an the it its i me my about what which why how when where who tell give explain simple language please is are was were be been being of in on by to from for with that this these those and or can could would should do does did find search law legal judgment judgments case cases statute statutory section article above previous again more'.split())
 ACTS={
@@ -83,9 +84,14 @@ def overview_act(question):
     return None
 
 def question_context(question,history):
-    if history and FOLLOW.search(question) and not LEGAL.search(question):
+    if history and is_followup(question) and not LEGAL.search(question):
+        # Resolve only a true follow-up, not a new topic beginning with "why".
         for old in reversed(history):
-            if LEGAL.search(old['question']):return old['question']+' '+question
+            prior=old.get('question','')
+            if is_followup(prior):continue
+            if LEGAL.search(prior) or act_names(prior):
+                return prior[:500]+' '+question
+            break
     return question
 
 def clip(body,terms,exact=False):
@@ -141,6 +147,11 @@ def search(c,question,mode='all'):
         match=re.search(r'PDF page (\d+)',r['source_reference'] or '')
         r['page_no']=int(match.group(1)) if match else None
         out.append(r)
+    # When explaining a specific IPC provision, also retrieve the approved
+    # repeal/savings provision if present. Never replace an absent IPC section
+    # with an unrelated source or infer current applicability.
+    if ref and ref[0]=='IPC' and out:
+        out.extend(search(c,'BNS Section 358','law')[:max(0,8-len(out))])
     return out
 
 def answer(question,sources):

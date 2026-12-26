@@ -44,14 +44,13 @@ class HostedTests(unittest.TestCase):
             with self.assertRaises(qwen.HostedError):qwen.generate('Test',[PRIVATE],[],True,True)
         opener.assert_not_called()
     @patch.object(qwen,'build_opener')
-    def test_authorized_private_context_minimized(self,opener):
-        response=opener.return_value.open.return_value.__enter__.return_value
-        response.read.return_value=b'{"choices":[{"message":{"content":"Case answer [S1]"}}]}'
+    def test_private_text_blocked_even_with_stale_server_flag(self,opener):
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture','JC_GROQ_ALLOW_CASES':'1'},clear=True):
-            self.assertEqual(qwen.generate('Test',[PRIVATE],[{'question':'prior','answer':'answer','email':'never-send'}],True,True),'Case answer [S1]')
-        body=json.loads(opener.return_value.open.call_args.args[0].data)
-        self.assertIn('Private fixture',json.dumps(body))
-        self.assertNotIn('never-send',json.dumps(body))
+            self.assertFalse(qwen.private_enabled())
+            self.assertFalse(qwen.eligible('case-id',True,False,[PRIVATE],True))
+            with self.assertRaises(qwen.HostedError):qwen.generate('Test',[PRIVATE],[{'question':'prior','answer':'answer'}],True,True)
+            with self.assertRaises(qwen.HostedError):qwen.make_messages('Test',[PRIVATE],[],False,False)
+        opener.assert_not_called()
     @patch.object(qwen,'build_opener')
     def test_real_probe_uses_same_model_and_no_private_context(self,opener):
         response=opener.return_value.open.return_value.__enter__.return_value

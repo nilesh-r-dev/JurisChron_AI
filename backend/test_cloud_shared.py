@@ -55,6 +55,17 @@ class SharedTests(unittest.TestCase):
         self.assertIn('judgment',c.calls[0][1])
     def test_followup(self):
         self.assertIn('Article 191',shared.question_context('explain in simple way',[{'question':'What is Article 191?'}]))
+    def test_new_general_question_does_not_reuse_legal_topic(self):
+        self.assertEqual(shared.question_context('Why is the sky blue?',[{'question':'What is Article 191?'}]),'Why is the sky blue?')
+        self.assertEqual(shared.question_context('explain in simple way',[{'question':'Article 191'},{'question':'What is traffic rules?'}]),'explain in simple way')
+    def test_ipc_specific_adds_only_available_repeal_source(self):
+        ipc=dict(row(),filename='Indian Penal Code',source_reference='Section 202 · PDF page 53')
+        bns=dict(row(),filename='Bharatiya Nyaya Sanhita',source_reference='Section 358 · PDF page 110')
+        class TwoQueries(Cursor):
+            def fetchall(self):return [ipc] if len(self.calls)==1 else [bns]
+        c=TwoQueries();sources=shared.search(c,'IPC Section 202')
+        self.assertEqual([x['filename'] for x in sources],['Indian Penal Code','Bharatiya Nyaya Sanhita'])
+        self.assertEqual(c.calls[1][1],('BNS.pdf','Section 358 · PDF page %'))
     def test_fallback(self):
         c=Cursor([row()])
         a=shared.answer('Article 191',shared.search(c,'Article 191'))

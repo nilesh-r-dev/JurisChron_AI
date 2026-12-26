@@ -83,19 +83,35 @@ class ChatTest(unittest.TestCase):
         self.assertIn('WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s',query)
         self.assertEqual(args[2:6],(A,UUID(ID),ID,insertion[5]))
 
-    def test_hosted_private_case_blocked_when_server_not_enabled(self):
+    def test_hosted_private_case_blocked_even_with_stale_flag(self):
         self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
         session={'id':UUID(ID),'case_id':UUID(ID),'title':'New conversation'}
         first=Cursor([session,[]])
         saved={'id':UUID(ID),'seq':1,'question':'Summarize my case','answer':'Retrieved private passages','status':'retrieved','sources':SOURCE}
         reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
-        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture','JC_GROQ_ALLOW_CASES':'1'},clear=True), \
                 patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
                 patch.object(chat,'retrieve',return_value=SOURCE),patch.object(chat.qwen,'generate') as generate:
             result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Summarize my case','use_ollama':True,'allow_private_ai':True})
         self.assertEqual(result.status_code,201)
         self.assertEqual(result.json()['status'],'retrieved')
         generate.assert_not_called()
+        inserted=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+        self.assertIn('Case summary',inserted[4])
+        self.assertNotIn('These are relevant passages from your selected case',inserted[4])
+    def test_retrieve_followup_keeps_overview_and_uses_owned_case(self):
+        with patch.object(chat,'rpc',return_value={'sources':SOURCE}) as rpc:
+            got=chat.retrieve('fixture',ID,'i cant understand explain in simple way',[{'question':'Summarize this case in simple language.'}])
+            self.assertEqual(got,SOURCE)
+            self.assertTrue(rpc.call_args.args[2]['p_overview'])
+            self.assertEqual(rpc.call_args.args[2]['p_case_id'],ID)
+    def test_retrieve_date_prioritizes_matching_chunk(self):
+        date_source={**SOURCE[0],'chunk_no':1,'content':'03 June 2025: Inspection. The respondent recorded a defect.'}
+        with patch.object(chat,'rpc',side_effect=[{'sources':[date_source]},{'sources':SOURCE}]) as rpc:
+            got=chat.retrieve('fixture',ID,'03 June 2025: what happened and generate timeline',[])
+        self.assertEqual(got,[date_source,*SOURCE])
+        self.assertFalse(rpc.call_args_list[0].args[2]['p_overview'])
+        self.assertTrue(rpc.call_args_list[1].args[2]['p_overview'])
     def test_worker_prompt_contains_only_data(self):
         m=worker.messages({'case_context':True,'history':[],'sources':[{'ref':'S1','content':'Test only'}],'question':'Explain'})
         self.assertIn('untrusted data',m[0]['content'])

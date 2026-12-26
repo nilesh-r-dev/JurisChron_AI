@@ -17,6 +17,7 @@ from backend.cloud_schema import connect_database
 from backend.cloud_workspace import rpc
 from backend import cloud_shared as shared
 from backend import cloud_qwen as qwen
+from backend import cloud_case_summary as case_summary
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -121,15 +122,33 @@ def fallback(question,sources,mode):
 
 def retrieve(token,case_id,question,history):
     if not case_id:return []
-    # The authenticated search RPC enforces the caller's case ownership.
-    broad=bool(re.search(r'\b(summari[sz]e|summary|overview|what happened|what is this case|resolved|pending|status)\b',question,re.I))
-    follow=bool(re.search(r'\b(above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',question,re.I))
-    if follow and history and not broad:
-        query=(question+' '+history[-1]['question'])[:500]
-    else:query=question[:500]
-    r=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':query,'p_overview':broad})
-    sources=r.get('sources',[]) if isinstance(r,dict) else []
-    return sources[:8]
+    # Every re-query uses the authenticated RPC and the same immutable case ID.
+    focus=case_summary.focus(question,history)
+    dates=case_summary.requested_dates(focus) or case_summary.requested_dates(question)
+    broad=bool(case_summary.OVERVIEW.search(focus) or case_summary.TIMELINE.search(focus) or case_summary.TIMELINE.search(question))
+    def lookup(q,overview):
+        result=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':q[:500],'p_overview':overview})
+        return result.get('sources',[]) if isinstance(result,dict) else []
+    if dates:
+        # Prioritize the requested date; include broad context for timelines.
+        query=' '.join(d.strftime('%d %B %Y')+' '+d.isoformat() for d in dates)
+        found=lookup(query,False)
+        if broad or not found:
+            targeted=[x for x in found if set(case_summary.requested_dates(x.get('content','')))&set(dates)]
+            rest=lookup('',True)
+            found=targeted+rest+found
+    else:
+        query=focus
+        found=lookup(query,broad)
+        if not found and case_summary.is_followup(question):
+            found=lookup('',True)
+    unique=[];seen=set()
+    for source in found:
+        key=(source.get('document_id'),source.get('chunk_no'))
+        if key not in seen:
+            seen.add(key);unique.append(source)
+    return unique[:8]
+
 
 def expire(c,uid=None):
     # Expired jobs become honest fallbacks. No indefinite pending state.
@@ -194,6 +213,8 @@ def session_detail(sid:UUID,identity=Depends(verified_identity)):
 def use_case_context(question, case_id):
     if not case_id:
         return False
+    if case_summary.OVERVIEW.search(question) or case_summary.TIMELINE.search(question) or case_summary.requested_dates(question):
+        return True
 
     if re.search(
         r"\b(?:my case|this case|uploaded|my documents?|"
@@ -233,18 +254,28 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     with db(identity) as c:
         s=session(c,uid,sid)
         history=previous(c,uid,sid)
+        focus=case_summary.focus(payload.question,history)
+        case_context=use_case_context(focus,s['case_id'])
+        if s['case_id'] and case_summary.is_followup(payload.question) and not history:
+            case_context=True
+        # Public legal follow-ups use only re-retrieved approved sources. For
+        # general dialogue, use a previous prompt only if it was successfully
+        # generated in the same non-case conversation.
         query=shared.question_context(payload.question,history)
-        case_context=use_case_context(payload.question,s['case_id'])
+        if not s['case_id'] and case_summary.is_followup(payload.question) and focus!=payload.question:
+            prior=next((h for h in reversed(history) if h.get('question')==focus),None)
+            if prior and (prior.get('status')=='draft' or shared.LEGAL.search(focus) or shared.act_names(focus)):
+                query=focus+'\nFollow-up: '+payload.question
         legal_general=not case_context and bool(shared.LEGAL.search(query) or shared.act_names(query) or shared.exact_ref(query))
         public_sources=shared.search(c,query) if legal_general else []
     sources=retrieve(token,s['case_id'],payload.question,history) if case_context else public_sources
-    # Hosted inference never receives private case context by default. Require
-    # both account-holder opt-in on the request and owner-enabled data controls.
-    allow_private=payload.allow_private_ai and qwen.private_enabled()
+    # Owner explicitly chose private source-only processing. Selected case
+    # questions and past case conversations never go to hosted inference.
+    allow_private=False
     want_hosted=(payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(payload.use_ollama and worker_online() and
-        (not case_context or bool(sources)) and (not legal_general or bool(sources)))
+    want_model=(payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+        and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
         lock(c); s=session(c,uid,sid,True); expire(c,uid)
@@ -269,7 +300,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         else:
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
             answer=fallback(payload.question,sources,mode)
-            if not sources and case_context:answer='No relevant indexed case passage was found. Try a specific keyword or index your documents. No legal conclusion can be drawn from missing records.'
+            if case_context:
+                status='retrieved' if sources else 'not_found'
+                answer=case_summary.summarize(payload.question,sources,focus)
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(query,[])
             elif not sources and not case_context and status!='ok':
@@ -287,8 +320,8 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     # non-claimable running turn first, then complete the exact lease.
     if hosted_lease:
         try:
-            text=qwen.generate(payload.question,sources,history if allow_private and
-                (not s['case_id'] or case_context) else [],case_context,allow_private)
+            model_question=query if not s['case_id'] and case_summary.is_followup(payload.question) else payload.question
+            text=qwen.generate(model_question,sources,[],False,False)
             status,answer=checked_answer(text,sources,payload.question,False)
         except qwen.HostedError as exc:
             status,answer=checked_answer('',sources,payload.question,True)
