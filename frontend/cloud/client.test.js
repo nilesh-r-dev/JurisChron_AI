@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, setAccountPassword } from './client.js'
+import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, verifyEmailCode, setAccountPassword } from './client.js'
 test('IDs and supported file types',()=>{
  assert.throws(()=>idPath('../private'))
  assert.equal(idPath('00000000-0000-4000-8000-000000000a01'),'00000000-0000-4000-8000-000000000a01')
@@ -44,7 +44,7 @@ test('Google checks public provider settings and uses only the official OAuth fl
 })
 
 test('normalized email and recovery code use the official same account recovery type',async()=>{
- const session={user:{id:'a'},access_token:'fixture'}
+ const session={user:{id:'a',email:'owner@example.invalid'},access_token:'fixture'}
  const calls=[]
  const c={auth:{resetPasswordForEmail:async(...args)=>{calls.push(args);return {error:null}},verifyOtp:async(args)=>{calls.push(args);return {data:{session},error:null}}}}
  assert.equal(normalizeEmail(' Owner@Example.invalid '),'owner@example.invalid')
@@ -63,4 +63,28 @@ test('Google user can set a password on the same verified account, no new accoun
  await assert.rejects(setAccountPassword(c,'a','a-long-fixture-password','different'),/do not match/)
  await setAccountPassword(c,'a','a-long-fixture-password','a-long-fixture-password')
  assert.equal(calls,1)
+})
+
+
+test('signup resend and verification use the signup flow, not password reset',async()=>{
+ const session={user:{id:'new-account',email:'new@example.invalid'},access_token:'fixture'}
+ const calls=[]
+ const client={auth:{resend:async(args)=>{calls.push(args);return {error:null}},verifyOtp:async(args)=>{calls.push(args);return {data:{session},error:null}}}}
+ await resendSignupCode(client,' NEW@example.invalid ','https://jurischron-ai.vercel.app')
+ assert.deepEqual(calls[0],{type:'signup',email:'new@example.invalid',options:{emailRedirectTo:'https://jurischron-ai.vercel.app/'}})
+ assert.equal(await verifySignupCode(client,' NEW@example.invalid ','123 456'),session)
+ assert.deepEqual(calls[1],{email:'new@example.invalid',token:'123456',type:'signup'})
+ await assert.rejects(verifyEmailCode(client,'new@example.invalid','123456','magiclink'),/correct verification screen/)
+ await assert.rejects(resendSignupCode(client,'bad','https://jurischron-ai.vercel.app'),/valid email/)
+})
+test('expired or invalid code gives actionable instructions, no secret details',async()=>{
+ const client={auth:{verifyOtp:async()=>({error:{code:'otp_expired',message:'secret fixture'}})}}
+ await assert.rejects(verifySignupCode(client,'new@example.invalid','123456'),/newest signup verification email/)
+ await assert.rejects(verifyRecoveryCode(client,'new@example.invalid','123456'),/newest password-reset email/)
+})
+test('a mismatched verified email is rejected and unintended session removed',async()=>{
+ let signedOut=false
+ const client={auth:{verifyOtp:async()=>({data:{session:{user:{email:'other@example.invalid'}}},error:null}),signOut:async()=>{signedOut=true;return {error:null}}}}
+ await assert.rejects(verifySignupCode(client,'new@example.invalid','123456'),/could not be completed for this email/)
+ assert.equal(signedOut,true)
 })

@@ -2,12 +2,13 @@ import { Component, useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
 import OriginalWorkspace from './OriginalContext.jsx'
-import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, setAccountPassword } from './client.js'
+import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
 const callback = new URL(location.href)
 const recoveryRequested = callback.searchParams.get('jc_auth') === 'reset'
 const pendingRecovery = callback.searchParams.get('jc_auth') === 'recover'
+const pendingSignup = callback.searchParams.get('jc_auth') === 'verify'
 const RECOVERY_KEY = 'jc-cloud-recovery-user'
 function recoveryUser() { try { return sessionStorage.getItem(RECOVERY_KEY) } catch { return null } }
 function rememberRecovery(uid) { try { if(uid)sessionStorage.setItem(RECOVERY_KEY,uid);else sessionStorage.removeItem(RECOVERY_KEY) } catch {} }
@@ -34,7 +35,7 @@ function safePassword(p,c) {
   if (p.length<15 || new TextEncoder().encode(p).length>72) throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
 }
 function Login({client,session,recovery,callbackError,callbackMessage,leaveRecovery}) {
-  const [mode,setMode]=useState(recovery?'reset':(pendingRecovery||(recoveryRequested&&callbackError))?'recoveryCode':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState('')
+  const [mode,setMode]=useState(recovery?'reset':(pendingRecovery||(recoveryRequested&&callbackError))?'recoveryCode':pendingSignup?'signupCode':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState(callbackError||''),[message,setMessage]=useState(callbackMessage||'')
   const lock=useRef(false)
   function go(v){setMode(v);setPass('');setConfirm('');setCode('');setMessage('');setError('')}
@@ -43,6 +44,7 @@ function Login({client,session,recovery,callbackError,callbackMessage,leaveRecov
     try{
       if(mode==='login'){
         const {error}=await client.auth.signInWithPassword({email:normalizeEmail(email),password:pass})
+        if(error?.code==='email_not_confirmed'){go('signupCode');setMessage('Your email is not verified yet. Enter the code in your signup email, or request a new code. Your password does not need to be changed.');return}
         if(error)throw new Error(authError(error))
         setPass('')
       }else if(mode==='register'){
@@ -51,12 +53,15 @@ function Login({client,session,recovery,callbackError,callbackMessage,leaveRecov
         if(error)throw new Error(authError(error))
         // An immediate session is a configuration fault, not verified registration.
         if(data.session){await client.auth.signOut({scope:'local'});throw new Error('Email confirmation is not enforced. Registration is paused.')}
-        go('login');setMessage('If this address can register, a verification email has been sent. Open the link in this browser, then sign in.')
+        go('signupCode');setMessage('If this address can register, a verification email has been sent. Enter the newest signup verification code below.')
       }else if(mode==='forgot'){
         await sendRecovery(client,email,location.origin)
-        go('recoveryCode');setMessage('If this account can receive email, a recovery message was sent. Enter its code, or use the reset link in the browser that requested it.')
+        go('recoveryCode');setMessage('If this account can receive email, a recovery message was sent. Enter the newest password-reset code for this exact email address.')
       }else if(mode==='recoveryCode'){
         await verifyRecoveryCode(client,email,code)
+        setCode('')
+      }else if(mode==='signupCode'){
+        await verifySignupCode(client,email,code)
         setCode('')
       }else if(mode==='reset'){
         if(!recovery||!session)throw new Error('Request a new password reset link first.')
@@ -67,24 +72,34 @@ function Login({client,session,recovery,callbackError,callbackMessage,leaveRecov
       }
     }catch(e){setError(e.message)}finally{setBusy(false);lock.current=false}
   }
+  async function resend(){
+    if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');setCode('')
+    try{
+      if(mode==='signupCode')await resendSignupCode(client,email,location.origin)
+      else if(mode==='recoveryCode')await sendRecovery(client,email,location.origin)
+      else throw new Error('Choose a verification screen first.')
+      setMessage('If the account can receive this email, a new code has been sent. Use only the newest code for this email address. Older codes may no longer work.')
+    }catch(e){setError(e.message)}finally{setBusy(false);lock.current=false}
+  }
   async function google(){
     if(lock.current)return;lock.current=true;setBusy(true);setMessage('');setError('')
     try{await startGoogleSignIn(client,location.origin)}catch(e){setError(e.message);setBusy(false);lock.current=false}
   }
-  const reset=mode==='reset', register=mode==='register', forgot=mode==='forgot', recoveryCode=mode==='recoveryCode'
-  const title=reset?'Create new password':register?'Create your account':forgot?'Forgot password?':recoveryCode?'Verify recovery code':'Welcome back'
-  return <Shell><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset code and link.':recoveryCode?'Enter the code from your JurisChron recovery email.':'Sign in to your legal workspace.'}/>
+  const reset=mode==='reset', register=mode==='register', forgot=mode==='forgot', recoveryCode=mode==='recoveryCode', signupCode=mode==='signupCode', isCode=recoveryCode||signupCode
+  const title=reset?'Create new password':register?'Create your account':forgot?'Forgot password?':recoveryCode?'Verify recovery code':signupCode?'Verify your email':'Welcome back'
+  return <Shell><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset code.':recoveryCode?'Enter the newest code from your password-reset email.':signupCode?'Enter the newest signup verification code to activate your account.':'Sign in to your legal workspace.'}/>
     {(mode==='login'||register)&&<><button className="jc-auth-button jc-google" type="button" disabled={busy} onClick={google}><span className="jc-google-mark" aria-hidden="true">G</span>Continue with Google<ArrowRight size={18}/></button><div className="jc-divider"><span/>or use email<span/></div></>}
     <form className="jc-auth-form" onSubmit={submit}>
       {!reset&&<Email email={email} setEmail={setEmail}/>}
-      {recoveryCode&&<label className="jc-field"><span>Recovery code</span><input value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,''))} inputMode="numeric" autoComplete="one-time-code" required minLength={6} maxLength={10} placeholder="Enter email code"/></label>}
-      {!forgot&&!recoveryCode&&<Password value={pass} setValue={setPass} fresh={register||reset}/>}
+      {isCode&&<label className="jc-field"><span>{recoveryCode?'Recovery code':'Verification code'}</span><input value={code} onChange={e=>setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" required maxLength={24} placeholder="Enter email code"/></label>}
+      {!forgot&&!isCode&&<Password value={pass} setValue={setPass} fresh={register||reset}/>}
       {(register||reset)&&<Password label="Confirm password" value={confirm} setValue={setConfirm} fresh/>}
       {mode==='login'&&<button disabled={busy} className="jc-text-button jc-forgot" type="button" onClick={()=>go('forgot')}>Forgot password?</button>}
-      <Action disabled={busy}>{busy?'Please wait…':reset?'Update password':register?'Create account':forgot?'Send reset email':recoveryCode?'Verify code':'Sign in'}</Action>
+      <Action disabled={busy}>{busy?'Please wait…':reset?'Update password':register?'Create account':forgot?'Send reset email':isCode?'Verify code':'Sign in'}</Action>
     </form>
     {mode==='login'?<p className="jc-auth-switch">New to JurisChron? <button disabled={busy} className="jc-text-button" type="button" onClick={()=>go('register')}>Create account</button></p>:!reset?<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={()=>go('login')}><ArrowLeft size={17}/>Back to sign in</button>:<button disabled={busy} className="jc-text-button jc-back" type="button" onClick={async()=>{const result=await client.auth.signOut({scope:'local'});if(result.error)setError('Could not sign out. Try again.');else{leaveRecovery();go('login')}}}><ArrowLeft size={17}/>Cancel and sign out</button>}
-    {recoveryCode&&<button className="jc-text-button jc-back" type="button" onClick={()=>go('forgot')} disabled={busy}>Request a new recovery email</button>}
+    {mode==='login'&&<button className="jc-text-button jc-back" type="button" disabled={busy} onClick={()=>go('signupCode')}>Verify email / resend verification code</button>}
+    {isCode&&<button className="jc-text-button jc-back" type="button" onClick={resend} disabled={busy}>Resend {recoveryCode?'recovery':'verification'} code</button>}
     {forgot&&<button className="jc-text-button jc-back" type="button" onClick={()=>go('recoveryCode')} disabled={busy}>Already have a recovery code?</button>}
     <Notice error={error} message={message}/>
   </Shell>
@@ -249,3 +264,4 @@ export default function App(){
   if(!user.profile||editing)return <Profile key={uid} client={client} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
   return <WorkspaceRecovery key={uid} uid={uid} onLogout={logout}><OriginalWorkspace client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/></WorkspaceRecovery>
 }
+
