@@ -49,7 +49,7 @@ export default function Chat() {
         <select
           id="case"
           value={ui.caseId}
-          disabled={ui.busy || !!ui.active}
+          disabled={ui.busy || ui.waiting}
           onChange={event =>
             ui.setCaseId(event.target.value)
           }
@@ -72,7 +72,7 @@ export default function Chat() {
         </select>
 
         {ui.active && (
-          <small>Start a new chat to change case</small>
+          <small>Changing context starts a new conversation</small>
         )}
       </div>
 

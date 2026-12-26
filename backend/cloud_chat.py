@@ -292,8 +292,13 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             status,answer=checked_answer(text,sources,payload.question,False)
         except qwen.HostedError as exc:
             status,answer=checked_answer('',sources,payload.question,True)
-            if exc.kind=='rate_limited' and not sources:
-                answer='AI usage limit reached. Please try again later.'
+            if not sources:
+                if exc.kind=='rate_limited':
+                    answer='AI usage limit reached. Please try again later.'
+                elif exc.kind in ('invalid_key','invalid_key_format','access_denied','model_unavailable','request_rejected'):
+                    answer='AI service configuration needs attention. Please try again after it is restored.'
+                elif exc.kind in ('connection_timeout','connection_failed','tls_failed','provider_unavailable'):
+                    answer='AI service could not connect. Please try again shortly.'
         with db(identity) as c:
             c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s "
                 "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "

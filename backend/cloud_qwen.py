@@ -1,6 +1,10 @@
 """Hosted Qwen inference. Only explicitly permitted, bounded text leaves the backend."""
 import json
 import os
+import logging
+import ssl
+import socket
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -8,6 +12,34 @@ MODEL = 'qwen/qwen3.8-27b'
 ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions'
 MAX_RESPONSE = 1024 * 1024
 PUBLIC_TYPES = ('public_law', 'public_judgment')
+LOG = logging.getLogger('uvicorn.error')
+_probe_status = 'not_checked'
+HTTP_ERRORS = {400:'request_rejected', 401:'invalid_key', 403:'access_denied',
+               404:'model_unavailable', 422:'request_rejected', 429:'rate_limited'}
+
+def probe_status():
+    if not configured():
+        return 'not_configured'
+    return _probe_status
+
+def _http_error(status):
+    if status in HTTP_ERRORS:
+        return HTTP_ERRORS[status]
+    return 'provider_unavailable' if 500 <= status <= 599 else 'unexpected_http_response'
+
+def _report(kind, status=None):
+    # Only fixed categories and numeric HTTP codes; never provider bodies,
+    # prompts, auth headers, user identifiers, secrets or exception messages.
+    LOG.warning('Hosted Qwen inference failed: %s%s', kind,
+                ' (HTTP %d)' % status if isinstance(status, int) else '')
+
+def _check_key():
+    key = os.getenv('GROQ_API_KEY', '').strip()
+    # Reject obvious accidental placeholders and invalid header characters before HTTP.
+    if not key.startswith('gsk_') or any(c.isspace() for c in key):
+        raise HostedError('invalid_key_format')
+    return key
+
 
 class HostedError(Exception):
     def __init__(self, kind='unavailable'):
@@ -69,32 +101,85 @@ def make_messages(question, sources, history, case_context, allow_private):
     return [{'role': 'system', 'content': system},
             {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
 
-def generate(question, sources, history, case_context, allow_private=False):
+def _completion(messages, max_tokens=550, probe=False):
     if not configured():
-        raise HostedError()
-    if allow_private and not private_enabled():
-        raise HostedError('private_context_blocked')
-    messages = make_messages(question, sources, history, case_context, allow_private)
-    payload = {
-        'model': MODEL, 'messages': messages, 'stream': False,
-        'reasoning_effort': 'none', 'max_completion_tokens': 550,
-        'temperature': 0.2
-    }
-    request = Request(ENDPOINT, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                      method='POST', headers={'Authorization': 'Bearer ' + os.environ['GROQ_API_KEY'].strip(),
-                                              'Content-Type': 'application/json', 'Accept': 'application/json'})
+        raise HostedError('not_configured')
     try:
-        with build_opener(NoRedirect()).open(request, timeout=35) as response:
+        key = _check_key()
+    except HostedError as exc:
+        _report(exc.kind)
+        raise
+    # Use the documented default instruct mode; keep the request minimal.
+    payload = {'model': MODEL, 'messages': messages, 'stream': False,
+               'max_completion_tokens': max_tokens, 'temperature': 0.2}
+    request = Request(ENDPOINT, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                      method='POST', headers={'Authorization': 'Bearer ' + key,
+                                              'Content-Type': 'application/json', 'Accept': 'application/json',
+                                              'User-Agent': 'JurisChronAI/1.0'})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=20) as response:
             raw = response.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
-            raise HostedError()
+            raise HostedError('invalid_response')
         result = json.loads(raw)
         answer = result['choices'][0]['message']['content']
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 10000:
-            raise HostedError()
+            raise HostedError('empty_response')
         return answer.strip()
     except HTTPError as exc:
-        # Never propagate provider bodies, user input, the key or request details.
-        raise HostedError('rate_limited' if exc.code == 429 else 'unavailable') from None
-    except (URLError, OSError, ValueError, KeyError, IndexError, TypeError):
-        raise HostedError() from None
+        kind = _http_error(exc.code)
+        _report(kind, exc.code)
+        raise HostedError(kind) from None
+    except URLError as exc:
+        reason = exc.reason
+        kind = ('tls_failed' if isinstance(reason, ssl.SSLError) else
+                'connection_timeout' if isinstance(reason, (TimeoutError, socket.timeout)) else
+                'connection_failed')
+        _report(kind)
+        raise HostedError(kind) from None
+    except (TimeoutError, socket.timeout):
+        _report('connection_timeout')
+        raise HostedError('connection_timeout') from None
+    except ssl.SSLError:
+        _report('tls_failed')
+        raise HostedError('tls_failed') from None
+    except OSError:
+        _report('connection_failed')
+        raise HostedError('connection_failed') from None
+    except (ValueError, KeyError, IndexError, TypeError):
+        _report('invalid_response')
+        raise HostedError('invalid_response') from None
+    except HostedError as exc:
+        _report(exc.kind)
+        raise
+
+def generate(question, sources, history, case_context, allow_private=False):
+    if not configured():
+        raise HostedError('not_configured')
+    if allow_private and not private_enabled():
+        raise HostedError('private_context_blocked')
+    messages = make_messages(question, sources, history, case_context, allow_private)
+    try:
+        return _completion(messages)
+    except HostedError as exc:
+        # A single retry for transient transport/5xx failures, not credentials,
+        # quota, invalid requests or model access errors.
+        if exc.kind not in ('provider_unavailable', 'connection_failed', 'connection_timeout'):
+            raise
+        time.sleep(0.5)
+        return _completion(messages)
+
+def verify_inference():
+    """One fixed synthetic probe on startup; no user data, no history, no DB."""
+    global _probe_status
+    if not configured():
+        return
+    _probe_status = 'checking'
+    try:
+        # Same transport and model as the real application, tiny token budget.
+        _completion(make_messages('Reply with READY.', [], [], False, False), max_tokens=32, probe=True)
+        _probe_status = 'verified'
+        LOG.info('PASS: Hosted Qwen inference verified.')
+    except HostedError as exc:
+        _probe_status = exc.kind
+        LOG.warning('Hosted Qwen startup check: %s', exc.kind)

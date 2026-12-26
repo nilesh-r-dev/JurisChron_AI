@@ -183,6 +183,18 @@ export default function App() {
     navigate("/");
   }
 
+  function changeCaseContext(id) {
+    if (lock.current || waiting || id === caseId) return;
+    // Never reassign an existing conversation to another case. Selecting a
+    // different context starts a fresh draft and keeps the old chat intact.
+    if (active) {
+      newChat(id);
+    } else {
+      setVoiceContextRevision(v => v + 1);
+      setCaseId(id);
+    }
+  }
+
   function openChat(id) {
 
     run(async () => {
@@ -375,7 +387,7 @@ export default function App() {
     cases,
     active,
     caseId,
-    setCaseId,
+    setCaseId: changeCaseContext,
     messages,
     question,
     setQuestion,

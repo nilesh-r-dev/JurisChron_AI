@@ -84,6 +84,9 @@ async def lifespan(_app):
             category += " [" + state + "]"
         LOG.error("Cloud migration failed: %s", category)
         raise RuntimeError("Cloud migration failed: " + category) from None
+    # Probe asynchronously so an AI provider outage never blocks the database or sign-in.
+    if qwen.configured():
+        threading.Thread(target=qwen.verify_inference, name='hosted-ai-check', daemon=True).start()
     yield
 
 
@@ -138,6 +141,7 @@ def readiness():
          "ollama_worker_configured": worker_configured(),
          "ai_provider": qwen.provider(),
          "hosted_ai_configured": qwen.configured(),
+         "hosted_ai_verified": qwen.probe_status() == "verified",
          "application_ready": False},
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},

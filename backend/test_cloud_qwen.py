@@ -53,6 +53,40 @@ class HostedTests(unittest.TestCase):
         self.assertIn('Private fixture',json.dumps(body))
         self.assertNotIn('never-send',json.dumps(body))
     @patch.object(qwen,'build_opener')
+    def test_real_probe_uses_same_model_and_no_private_context(self,opener):
+        response=opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value=b'{"choices":[{"message":{"content":"READY"}}]}'
+        with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):
+            qwen.verify_inference()
+            self.assertEqual(qwen.probe_status(),'verified')
+        body=json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(body['model'],qwen.MODEL)
+        self.assertEqual(body['max_completion_tokens'],32)
+        self.assertIn('Reply with READY.',json.dumps(body))
+        self.assertNotIn('Private fixture',json.dumps(body))
+
+    @patch.object(qwen,'build_opener')
+    def test_bad_key_not_retried_or_logged(self,opener):
+        opener.return_value.open.side_effect=HTTPError(qwen.ENDPOINT,401,'secret error body',None,None)
+        with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):
+            with self.assertLogs(qwen.LOG,level='WARNING') as logs:
+                qwen.verify_inference()
+            self.assertEqual(qwen.probe_status(),'invalid_key')
+            self.assertNotIn('secret error body',str(logs.output))
+            self.assertNotIn('gsk_fixture',str(logs.output))
+        self.assertEqual(opener.return_value.open.call_count,1)
+
+    @patch.object(qwen,'build_opener')
+    @patch.object(qwen.time,'sleep')
+    def test_transient_provider_failure_retries_once(self,sleep,opener):
+        successful=MagicMock()
+        successful.__enter__.return_value.read.return_value=b'{"choices":[{"message":{"content":"Hello"}}]}'
+        opener.return_value.open.side_effect=[HTTPError(qwen.ENDPOINT,503,'unavailable',None,None), successful]
+        with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):
+            self.assertEqual(qwen.generate('Test',[],[],False),'Hello')
+        self.assertEqual(opener.return_value.open.call_count,2)
+
+    @patch.object(qwen,'build_opener')
     def test_rate_limit_sanitized_no_retry(self,opener):
         opener.return_value.open.side_effect=HTTPError(qwen.ENDPOINT,429,'private provider payload',None,None)
         with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):
