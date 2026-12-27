@@ -18,7 +18,7 @@ class HostedTests(unittest.TestCase):
     def test_default_privacy_guard(self):
         self.assertFalse(qwen.eligible('case-id',True,False,[PRIVATE],False))
         self.assertFalse(qwen.eligible('case-id',False,True,[PUBLIC],False))
-        self.assertFalse(qwen.eligible(None,False,True,[],False))
+        self.assertTrue(qwen.eligible(None,False,True,[],False))
         self.assertTrue(qwen.eligible(None,False,True,[PUBLIC],False))
         self.assertTrue(qwen.eligible(None,False,False,[],False))
         with self.assertRaises(qwen.HostedError):qwen.make_messages('Test',[PRIVATE],[],True,False)
@@ -47,6 +47,15 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(len(evidence),1800)
         self.assertTrue(evidence.endswith('Z'))
         self.assertNotIn('NOT_SENT',evidence)
+    def test_general_fallback_prompt_covers_missing_and_mixed_evidence(self):
+        for evidence in ([],[PUBLIC]):
+            messages=qwen.make_messages('What is Article 191? What is cheque bounce?',evidence,[],False,False)
+            system=messages[0]['content']
+            self.assertIn('every distinct question or subquestion',system)
+            self.assertIn('do not stop at saying no source was found',system)
+            self.assertIn('General information (not verified against the library)',system)
+            self.assertIn('do not invent references',system)
+            self.assertIn('Do not use [S] citations',system)
     @patch.object(qwen,'build_opener')
     def test_private_requires_server_flag(self,opener):
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True):
