@@ -1,3 +1,4 @@
+import {visibleSourceReference} from "../services/sourcePresentation.js";
 import { BookOpen } from "lucide-react";
 
 function safeUrl(value) {
@@ -51,12 +52,7 @@ export default function SourceCitation({
               "Source"}
           </strong>
 
-          <small>
-            {item.source_reference ||
-              (item.page_number
-                ? "PDF page " + item.page_number
-                : "")}
-          </small>
+          {visibleSourceReference(item) && <small>{visibleSourceReference(item)}</small>}
 
           {item.text && <p>{item.text}</p>}
 

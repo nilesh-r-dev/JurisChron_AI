@@ -53,9 +53,15 @@ class HostedTests(unittest.TestCase):
             system=messages[0]['content']
             self.assertIn('every distinct question or subquestion',system)
             self.assertIn('do not stop at saying no source was found',system)
-            self.assertIn('General information (not verified against the library)',system)
+            self.assertIn(qwen.GENERAL_INFORMATION_HEADING,system)
             self.assertIn('do not invent references',system)
             self.assertIn('Do not use [S] citations',system)
+    def test_public_locator_has_no_pdf_page(self):
+        source={**PUBLIC,'source_reference':'Section 201 · PDF page 53'}
+        messages=qwen.make_messages('Test',[source],[],False,False)
+        self.assertEqual(json.loads(messages[1]['content'])['EVIDENCE'][0]['locator'],'Section 201')
+        self.assertEqual(source['source_reference'],'Section 201 · PDF page 53')
+        self.assertIn('Start directly with the answer',messages[0]['content'])
     @patch.object(qwen,'build_opener')
     def test_private_requires_server_flag(self,opener):
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True):

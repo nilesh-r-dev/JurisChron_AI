@@ -301,7 +301,7 @@ def use_case_context(question, case_id):
     return True
 
 
-GENERAL_INFORMATION_HEADING='General information (not verified against the library)'
+GENERAL_INFORMATION_HEADING=qwen.GENERAL_INFORMATION_HEADING
 
 def chat_topics(question):
     """Bound retrieval of independently asked topics. Ordinary prompts stay intact."""
@@ -324,6 +324,7 @@ def public_chat_sources(c,question):
 
 def hosted_checked_answer(answer,sources,question,legal_general):
     """Allow unsourced general education, never pretend an unmatched passage is a citation."""
+    answer=answer.replace('General information (not verified against the library)',GENERAL_INFORMATION_HEADING)
     if sources and answer.strip() and len(answer)<=10000 and not re.search(r'\[S\d+\]',answer):
         # Only accept a wholly ungrounded answer when the model explicitly
         # labels it. Drop unrelated retrieved excerpts from the displayed turn.

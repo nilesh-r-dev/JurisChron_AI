@@ -1,4 +1,5 @@
 import { idPath, validateFile } from './client.js'
+import {cleanPublicAnswer} from '../src/services/sourcePresentation.js'
 const root='/api/member'
 const pendingStates=['queued','running']
 const imageName=name=>/\.(jpg|jpeg|png|webp)$/i.test(name||'')
@@ -19,7 +20,7 @@ const knownUnavailable=new Set([
 ])
 export function displayTurnAnswer(t){
   if(pendingStates.includes(t.status))return 'Generating response…'
-  const answer=t.answer
+  const answer=cleanPublicAnswer(t.answer,t.sources||[])
   if(typeof answer!=='string')return answer
   if(['retrieved','unavailable'].includes(t.status)){
     if(knownUnavailable.has(answer.trim()))return retryText
@@ -123,7 +124,7 @@ export function originalAdapter(api){
     if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report','jurischron-case-report.pdf')
     if(clean==='/shared-search'&&method==='POST'){
       const v=await req('/shared/search','POST',{question:data.question,mode:data.mode||'all'})
-      return {...v,sources:(v.sources||[]).map(shapeSource)}
+      return {...v,answer:cleanPublicAnswer(v.answer,v.sources||[]),sources:(v.sources||[]).map(shapeSource)}
     }
     if((m=clean.match(/^\/cloud-search\/([a-f0-9-]+)$/i))&&method==='POST'){
       const v=await req('/cases/'+idPath(m[1])+'/search','POST',{question:data.question,overview:false})

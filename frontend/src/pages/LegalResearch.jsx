@@ -76,7 +76,7 @@ export default function LegalResearch({ui}) {
       <h1>Legal Research</h1>
 
       <p>
-        {ui?.cloud?"Search approved Indian statutes and court judgments, or your own indexed case documents. ":"Research Indian statutes and judgments from the local library."}
+        {ui?.cloud?"Search Indian statutes, court judgments and your case documents. ":"Research Indian statutes and judgments from the local library."}
         Verify amendments, dates and applicability.
       </p>
 
@@ -130,7 +130,7 @@ export default function LegalResearch({ui}) {
 
         <div className="dashboard-panel">
 
-          <small>Status: {result.status || "Response received"}</small>
+          {(!ui?.cloud || result.status !== "retrieved") && <small>Status: {result.status || "Response received"}</small>}
 
           {result.answer && (
             <div className="markdown">

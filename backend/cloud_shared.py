@@ -235,10 +235,14 @@ def search(c,question,mode='all'):
         out.extend(search(c,'BNS Section 358','law')[:max(0,8-len(out))])
     return out
 
+def public_locator(reference):
+    """Short public citation label; never modify stored retrieval metadata."""
+    return re.sub(r'(?:\s*[·—–,:-]\s*)?\bPDF\s+page\s+\d+\s*$', '', str(reference or ''), flags=re.I).strip()
+
 def answer(question,sources):
     if not sources:
         if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
-        return 'No reliable matching passage was found in the approved public library. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
+        return 'No reliable matching legal source was found. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
     if overview_act(question)=='IPC':
         ipc=next((i for i,s in enumerate(sources,1) if s.get('filename','').casefold()=='indian penal code' and s.get('source_reference')=='PDF page 1' and re.search(r'Indian Penal Code',s.get('content',''),re.I)),None)
         bns=next((i for i,s in enumerate(sources,1) if 'bharatiya nyaya sanhita' in s.get('filename','').casefold() and (s.get('source_reference') or '').startswith('Section 358 ·') and re.search(r'Indian Penal Code.*?repealed',s.get('content',''),re.I|re.S)),None)
@@ -258,7 +262,10 @@ def answer(question,sources):
             top=sorted(enumerate(parts),key=lambda item:(-len(terms & set(words(item[1]))),item[0]))[:2]
             passage=' '.join(p for _,p in sorted(top)) if top else body
             passage=trim(passage,650)
-        excerpts.append(f"- **{safe_md(s['filename'])} — {safe_md(s['source_reference'] or '')}:** {safe_md(passage)} [S{i}]")
+        heading=safe_md(s['filename'])
+        locator=public_locator(s.get('source_reference'))
+        if locator:heading+=' — '+safe_md(locator)
+        excerpts.append(f"- **{heading}:** {safe_md(passage)} [S{i}]")
     return ('### Relevant legal source excerpts\n\n'+'\n\n'.join(excerpts)+
             '\n\nOpen the cited sources for the complete wording, amendments and context. These excerpts are not a determination of liability.')
 

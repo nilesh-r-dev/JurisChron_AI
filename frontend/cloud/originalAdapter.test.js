@@ -100,3 +100,25 @@ test('indexed images show citations and OCR totals',async()=>{
  assert.equal(result.uploaded_count,2);assert.equal(result.ocr_count,2);assert.deepEqual(result.index_warnings,[])
  assert.equal(shapeTurn({id,status:'retrieved',answer:'Fixture [S1]',sources:[{filename:'scan.png',document_id:id,chunk_no:0,content:'Fixture'}]}).sources[0].source_reference,'OCR passage 1')
 })
+
+test('public citations are concise without changing quoted text or stored locators',async()=>{
+ const {visibleSourceReference,cleanPublicAnswer}=await import('../src/services/sourcePresentation.js')
+ const source={source_kind:'public_law',filename:'Bharatiya Nyaya Sanhita',source_reference:'Section 358 · PDF page 110',source_url:'https://legislative.gov.in/fixture.pdf',content:'A quotation about PDF page 110.',chunk_no:0}
+ const privateSource={...source,source_kind:'private_case'}
+ const answer='- **Bharatiya Nyaya Sanhita — Section 358 · PDF page 110:** A quotation about PDF page 110. [S1]'
+ const expected='- **Bharatiya Nyaya Sanhita — Section 358:** A quotation about PDF page 110. [S1]'
+ assert.equal(visibleSourceReference(source),'Section 358')
+ assert.equal(visibleSourceReference(privateSource),source.source_reference)
+ assert.equal(visibleSourceReference({...source,source_kind:'public_judgment',source_reference:'PDF page 110'}),'')
+ assert.equal(cleanPublicAnswer(answer,[source]),expected)
+ assert.equal(cleanPublicAnswer(answer,[privateSource]),answer)
+ const result=shapeTurn({id,status:'retrieved',answer,sources:[source]})
+ assert.equal(result.answer,expected)
+ assert.equal(result.sources[0].source_reference,source.source_reference)
+ assert.equal(result.sources[0].source_url,source.source_url)
+ const api=originalAdapter(async()=>({status:'retrieved',answer,sources:[source]}))
+ const research=await api('/shared-search','POST',{question:'Section 358'})
+ assert.equal(research.answer,expected)
+ assert.equal(research.sources[0].source_reference,source.source_reference)
+ assert.equal(cleanPublicAnswer('### General information (not verified against the library)\n\nText'), '### General information (not source-verified)\n\nText')
+})

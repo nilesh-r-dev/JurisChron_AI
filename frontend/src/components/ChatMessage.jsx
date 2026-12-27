@@ -1,3 +1,4 @@
+import {visibleSourceReference} from "../services/sourcePresentation.js";
 import {useWorkspaceApi} from "../hooks/useWorkspaceApi";
 import {useState} from "react";
 import HybridFeedback from "./HybridFeedback";
@@ -179,17 +180,7 @@ export default function ChatMessage({ message }) {
 
 
 
-                <small>
-
-                  {source.source_reference ||
-
-                    (source.page_number
-
-                      ? "PDF page " + source.page_number
-
-                      : "")}
-
-                </small>
+                {visibleSourceReference(source) && <small>{visibleSourceReference(source)}</small>}
 
 
 
