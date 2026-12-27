@@ -60,14 +60,15 @@ class QualityTest(unittest.TestCase):
         pdf=original.report_bytes('Example <case> & brief',ROWS,inventory)
         reader=PdfReader(io.BytesIO(pdf))
         text='\n'.join(page.extract_text() for page in reader.pages)
-        for snippet in ('JurisChron AI','Case briefing','Executive summary','Chronology of dated records','Evidence appendix','missing.pdf','Example <case> & brief','150,000','No final judgment','[S'):
+        for snippet in ('JurisChron AI','Professional case brief','Executive summary','Chronology of dated records','Source references','missing.pdf','Example <case> & brief','150,000','No final judgment','[S'):
             self.assertIn(snippet,text)
-        self.assertGreaterEqual(len(reader.pages),2)
+        self.assertNotIn('Evidence appendix',text)
+        self.assertGreaterEqual(len(reader.pages),1)
         for n,page in enumerate(reader.pages,1):
             self.assertIn('Page '+str(n),page.extract_text())
     def test_long_report_and_unicode_are_explicit(self):
         rows=[row(i,('Repetitive but individually numbered record %d. ' % i)*25+' देव नागरी',doc='b'+str(i)) for i in range(25)]
-        pdf=original.report_bytes('Report',rows)
+        pdf=original.report_bytes('Report',rows,mode='evidence')
         reader=PdfReader(io.BytesIO(pdf))
         txt='\n'.join(p.extract_text() for p in reader.pages)
         self.assertIn('[text not renderable]',txt)

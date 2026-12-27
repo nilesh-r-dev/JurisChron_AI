@@ -8,12 +8,12 @@ from fastapi import HTTPException
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.enums import TA_LEFT
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from backend import cloud_case_summary as cs
 from backend.cloud_quality import select_sources,MAX_ROWS
+from backend.cloud_report_analysis import make_brief
 
 NAVY=colors.HexColor('#16324A')
 TEAL=colors.HexColor('#157E82')
@@ -42,13 +42,21 @@ def font_pair():
         return 'JCReportVera','JCReportVeraBold'
     return 'Helvetica','Helvetica-Bold'
 
-def build_report(title,rows,inventory=None):
-    rows=list(rows)[:MAX_ROWS]
-    sources=select_sources(rows,'case overview timeline',True,24)
-    if not sources:raise HTTPException(422,'Index at least one document before creating a report.')
+def build_report(title,rows,inventory=None,mode='brief'):
+    if mode not in ('brief','evidence'):
+        raise HTTPException(422,'Invalid report type.')
+    analysis=make_brief(rows)
+    rows=analysis['rows']
+    if not rows:raise HTTPException(422,'Index at least one document before creating a report.')
     inventory=inventory if inventory is not None else [
-        {'filename':name,'index_status':'indexed','chunks':sum(r['filename']==name for r in rows)}
+        {'filename':name,'index_status':'indexed','chunks':len({(r.get('document_id'),r.get('chunk_no')) for r in rows if r['filename']==name})}
         for name in dict.fromkeys(r['filename'] for r in rows)]
+    refs={}
+    def ref(i):
+        if i not in refs:refs[i]=len(refs)+1
+        return f'[S{refs[i]}]'
+    def locator(r):
+        return (f"Page {r['page_no']}, " if r.get('page_no') else '')+f"Passage {int(r['chunk_no'])+1}"+(f" · excerpt offset {r['window_start']}" if r.get('window_start',1)>1 else '')
     normal,bold=font_pair()
     omissions=[False]
     def plain(value):
@@ -76,9 +84,9 @@ def build_report(title,rows,inventory=None):
     styles={
         'title':ParagraphStyle('JC-title',fontName=bold,fontSize=23,leading=29,textColor=NAVY,spaceAfter=12,splitLongWords=True),
         'sub':ParagraphStyle('JC-sub',fontName=normal,fontSize=10,leading=15,textColor=MUTED,spaceAfter=12),
-        'h1':ParagraphStyle('JC-h1',fontName=bold,fontSize=15,leading=20,textColor=NAVY,spaceBefore=16,spaceAfter=8,keepWithNext=True),
+        'h1':ParagraphStyle('JC-h1',fontName=bold,fontSize=15,leading=20,textColor=NAVY,spaceBefore=12,spaceAfter=6,keepWithNext=True),
         'h2':ParagraphStyle('JC-h2',fontName=bold,fontSize=11,leading=15,textColor=TEAL,spaceBefore=9,spaceAfter=4,keepWithNext=True),
-        'body':ParagraphStyle('JC-body',fontName=normal,fontSize=10.2,leading=15.5,textColor=INK,spaceAfter=7,splitLongWords=True),
+        'body':ParagraphStyle('JC-body',fontName=normal,fontSize=10,leading=14,textColor=INK,spaceAfter=5,splitLongWords=True),
         'small':ParagraphStyle('JC-small',fontName=normal,fontSize=8.3,leading=12,textColor=MUTED,spaceAfter=4,splitLongWords=True),
         'cell':ParagraphStyle('JC-cell',fontName=normal,fontSize=9,leading=13,textColor=INK,splitLongWords=True),
         'th':ParagraphStyle('JC-th',fontName=bold,fontSize=9,leading=13,textColor=colors.white),
@@ -89,8 +97,8 @@ def build_report(title,rows,inventory=None):
         obj=Table(matrix,colWidths=widths,repeatRows=1,hAlign='LEFT',splitByRow=1)
         obj.setStyle(TableStyle([
             ('BACKGROUND',(0,0),(-1,0),NAVY),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,PALE]),
-            ('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),8),
-            ('BOTTOMPADDING',(0,0),(-1,-1),8),('LEFTPADDING',(0,0),(-1,-1),9),
+            ('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),5),
+            ('BOTTOMPADDING',(0,0),(-1,-1),5),('LEFTPADDING',(0,0),(-1,-1),9),
             ('RIGHTPADDING',(0,0),(-1,-1),9),('LINEBELOW',(0,0),(-1,0),1,TEAL),
             ('LINEBELOW',(0,-1),(-1,-1),.5,BORDER)]))
         return obj
@@ -103,42 +111,76 @@ def build_report(title,rows,inventory=None):
     indexed=sum(d.get('index_status') in ('ready','partial','indexed') for d in inventory)
     partial=sum(d.get('index_status')=='partial' for d in inventory)
     now=datetime.now(timezone.utc).strftime('%d %B %Y, %H:%M UTC')
-    story=[p('Case briefing','title'),p(title,'h1'),p('Prepared '+now+' | Private case workspace','sub')]
-    story.append(table(['Documents','Indexed documents','Passages reviewed','Cited excerpts'],
-        [[str(len(inventory)),str(indexed),str(reviewed),str(len(sources))]],[width*.24,width*.26,width*.26,width*.24]))
-    story.extend([p('Executive summary','h1'),
-        p('This briefing organizes statements in the retrieved case records. Source labels identify exact excerpts; allegations and disputed accounts are not court findings.'),
-        p(f'Index coverage: {indexed} of {len(inventory)} documents indexed; {partial} partial; {reviewed} of {total} saved passages represented in {len(rows)} bounded review excerpts. Up to {len(sources)} representative excerpts are cited. Documents not indexed or outside the review limit may contain additional evidence.','small')])
-    sections=cs.evidence_sections(sources,3)
-    if not sections:
-        story.append(p('The retrieved material does not support a categorized case summary. Review the evidence excerpts below.'))
-    for label,items in sections:
-        story.append(p(label,'h2'))
-        for i,statement in items:story.append(p(cs.trim(statement,690)+f' [S{i}]'))
-    if not any(cs.STATUS.search(x['content']) for x in sources):
-        story.append(p('Final outcome or next hearing not established by the selected excerpts.','small'))
+    kind='Professional case brief' if mode=='brief' else 'Case brief with evidence'
+    story=[p(kind,'title'),p(title,'h1'),p('Prepared '+now+' | Private case workspace','sub')]
+    story.append(table(['Documents','Indexed documents','Passages reviewed'],
+        [[str(len(inventory)),str(indexed),str(reviewed)]],[width/3]*3))
+    story.append(p(f'Coverage: {indexed} of {len(inventory)} documents indexed ({partial} partial); {reviewed} of {total} saved passages represented in {len(rows)} bounded review excerpts. Only selected findings are reproduced.','small'))
+    story.append(p('Executive summary','h1'))
+    if analysis['metadata']:
+        story.append(table(['Case detail','Recorded information','Source'],
+            [[label,statement,ref(i)] for label,statement,i in analysis['metadata']],[width*.31,width*.55,width*.14]))
+    def statements(heading,items,empty=None,limit=260):
+        if not items and not empty:return
+        story.append(p(heading,'h2'))
+        if items:
+            for f in items:story.append(p(cs.trim(f.text,limit)+' '+ref(f.source)))
+        else:story.append(p(empty,'small'))
+    statements('Main issue and background',analysis['background'],'No explicit case background was identified.')
+    story.append(p('Claims and defenses','h1'))
+    statements('Petitioner / plaintiff — stated claims',analysis['claims'],'No clearly attributed plaintiff claims were identified.')
+    statements('Respondent / defendant — stated defenses',analysis['defenses'],'No clearly attributed defense statements were identified.')
+    story.append(p('Financial analysis','h1'))
+    if analysis['financial']:
+        story.append(table(['Recorded financial detail','Amount / observation','Source'],
+           [[label,value,ref(i)] for label,value,i in analysis['financial']],[width*.51,width*.35,width*.14]))
+        for claim,ids in analysis['calculations']:
+            story.append(p(claim+' '+' '.join(ref(i) for i in ids)))
+        story.append(p('Amounts reflect the source wording. Claimed sums and arithmetic differences are not findings of liability.','small'))
+    else:story.append(p('No reliably labeled INR totals were identified. No outstanding amount is inferred.'))
     story.append(p('Chronology of dated records','h1'))
-    events=cs.extract_events(sources)
-    if events:
-        # Limit table to bounded, genuinely dated material; repeat header over pages.
+    if analysis['timeline']:
         story.append(table(['Date','Statement in record','Source'],
-            [[d.strftime('%d %b %Y'),cs.trim(short,320),f'S{i}'] for d,i,short,_ in events[:50]],
-            [width*.20,width*.67,width*.13]))
-        if len(events)>50:story.append(p('Additional dated mentions exist in the selected excerpts.','small'))
-    else:story.append(p('No explicit dated event was identified in the selected excerpts.'))
+            [[date.strftime('%d %b %Y'),cs.trim(event,150),ref(i)] for date,event,i in analysis['timeline']],
+            [width*.20,width*.65,width*.15]))
+        if analysis['timeline_total']>len(analysis['timeline']):
+            story.append(p(f"Selected {len(analysis['timeline'])} of {analysis['timeline_total']} distinct dated mentions. Open the original records for the complete chronology.",'small'))
+    else:story.append(p('No sufficiently clear dated events were identified.'))
+    story.append(p('Issues requiring verification','h1'))
+    statements('Disputed or unresolved issues',analysis['issues'],'No specific unresolved issue was identified from the reviewed passages.')
+    statements('Missing or incomplete supporting material',analysis['missing'],
+               'No explicit missing-document entries were identified; review originals for completeness.',limit=195)
+    story.append(p('Missing material means not supplied in the reviewed records; it does not prove that the material does not exist.','small'))
     story.append(p('Document inventory','h1'))
     story.append(table(['Document','Index status','Passages'],
-        [[cs.trim(r.get('filename',''),220),r.get('index_status','unknown'),str(r.get('chunks',0))] for r in inventory],
+        [[cs.trim(r.get('filename',''),110),r.get('index_status','unknown'),str(r.get('chunks',0))] for r in inventory[:12]],
         [width*.62,width*.23,width*.15]))
-    story.extend([PageBreak(),p('Evidence appendix','title'),
-       p('Source references below correspond to the bracketed labels used throughout the briefing. Excerpts are copied from the saved case passages; compare with the original document.','sub')])
-    for i,r in enumerate(sources,1):
-        locator=(f"Page {r['page_no']}, " if r.get('page_no') else '')+f"Passage {int(r['chunk_no'])+1}"+(f" · excerpt offset {r['window_start']}" if r.get('window_start',1)>1 else '')
-        story.extend([p(f"S{i}  |  {r['filename']}",'h2'),p(locator,'small'),p(r['content'])])
+    if len(inventory)>12:story.append(p(f'{len(inventory)-12} additional documents are visible in Case Library.','small'))
     story.append(p('Review limitations','h1'))
-    story.append(p('This report is a source-based case brief, not a judgment or an independent legal opinion. Verify the original documents, OCR accuracy, applicable law and the current procedural position before relying on the report.'))
+    story.append(p('This is a source-based case brief, not a judgment or independent legal opinion. Verify original documents, OCR results and the current procedural position. No conclusion on final liability or outcome is inferred.','small'))
+    # Source reference table, not repeated document content. All displayed
+    # bracketed citations resolve to a concrete document/chunk/window.
+    if refs:
+        story.append(p('Source references','h1'))
+        numbered=sorted(refs,key=lambda i:refs[i])
+        story.append(table(['Reference','Document','Locator'],[[f'S{refs[i]}',cs.trim(rows[i]['filename'],100),locator(rows[i])] for i in numbered],
+                           [width*.16,width*.56,width*.28]))
+    if mode=='evidence':
+        # Include all cited sources and up to 24 representative windows;
+        # do not claim this is a complete copy of every source document.
+        key=lambda r:(str(r.get('document_id')),r.get('chunk_no'),r.get('window_start',1))
+        indices={key(row):i for i,row in enumerate(rows)}
+        extra=select_sources(rows,'case overview timeline',True,24)
+        for row in extra:
+            i=indices.get(key(row))
+            if i is not None:ref(i)
+        story.extend([PageBreak(),p('Evidence appendix','title'),
+          p(f'{len(refs)} cited or representative saved excerpts. Read the original documents for complete evidence; excerpts may overlap.','sub')])
+        for i in sorted(refs,key=lambda i:refs[i]):
+            r=rows[i]
+            story.extend([p(f"S{refs[i]} | {r['filename']}",'h2'),p(locator(r),'small'),p(r['content'])])
     if omissions[0]:
-        story.append(p('Some characters or scripts cannot be rendered by the available PDF fonts. They are explicitly marked; open the original documents to read the complete text.'))
+        story.append(p('Some characters or scripts cannot be rendered by the available PDF fonts. They are explicitly marked; open the original documents to read the complete text.','small'))
     def frame(canvas,doc):
         w,h=A4
         canvas.setFillColor(NAVY);canvas.rect(0,h-42,w,42,fill=1,stroke=0)

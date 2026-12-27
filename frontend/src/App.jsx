@@ -240,7 +240,7 @@ export default function App() {
       setPending("Thinking…");
       if(isReport){
         if(!caseId)throw Error("Select a case before generating a PDF report.");
-        await api("/cloud-report/"+encodeURIComponent(caseId));
+        await api("/cloud-report/"+encodeURIComponent(caseId),"GET",{mode:/\b(?:full evidence|evidence appendix|with evidence)\b/i.test(q)?"evidence":"brief"});
         setQuestion("");
         return;
       }

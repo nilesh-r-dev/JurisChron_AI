@@ -3,7 +3,7 @@ verified account and active session; no ownership, grant or schema changes."""
 import re
 from uuid import UUID
 from datetime import datetime
-from fastapi import APIRouter,Depends,HTTPException
+from fastapi import APIRouter,Depends,HTTPException,Query
 from fastapi.responses import Response
 from pydantic import BaseModel,ConfigDict,Field
 from backend.cloud_auth import verified_identity,clean_response
@@ -102,16 +102,16 @@ def rename(sid:UUID,payload:Rename,identity=Depends(verified_identity)):
 
 # Generate an authenticated, bounded report on demand; no public file link,
 # no local disk, no external model required.
-def report_bytes(title,rows,inventory=None):
+def report_bytes(title,rows,inventory=None,mode='brief'):
     from backend.cloud_report import build_report
-    return build_report(title,rows,inventory)
+    return build_report(title,rows,inventory,mode)
 
 @router.get('/workspace/cases/{case_id}/report')
-def report(case_id:UUID,identity=Depends(verified_identity)):
+def report(case_id:UUID,identity=Depends(verified_identity),mode:str=Query(default='brief',pattern='^(brief|evidence)$')):
     from backend.cloud_quality import owned_case_records,coverage
     with db(identity) as c:
         title=require_case(c,identity[1],case_id)['title']
         rows=owned_case_records(c,identity[1],case_id)
         inventory=coverage(c,identity[1],case_id)
     if not rows:raise HTTPException(422,'Index at least one document before creating a report.')
-    return Response(report_bytes(title,rows,inventory),media_type='application/octet-stream',headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="jurischron-case-report.pdf"','X-Content-Type-Options':'nosniff'})
+    return Response(report_bytes(title,rows,inventory,mode),media_type='application/octet-stream',headers={'Cache-Control':'no-store','Content-Disposition':f'attachment; filename="jurischron-case-{mode}.pdf"','X-Content-Type-Options':'nosniff'})

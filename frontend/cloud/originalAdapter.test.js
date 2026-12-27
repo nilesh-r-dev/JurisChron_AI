@@ -132,3 +132,19 @@ test('document rename and deletion use explicit authenticated owner endpoints',a
  await assert.rejects(()=>api('/cloud-document/not-a-uuid','DELETE'))
  assert.equal(calls.length,2)
 })
+
+test('case report modes use same authenticated endpoint and brief is default',async()=>{
+ const calls=[],downloaded=[]
+ const previous=globalThis.document,prevTimer=globalThis.setTimeout
+ try {
+   globalThis.document={createElement:()=>({click(){downloaded.push(this.download)}})}
+   globalThis.setTimeout=(fn)=>{fn();return 0}
+   const api=originalAdapter(async(path,opts)=>{calls.push([path,opts]);return new Blob(['fixture'],{type:'application/pdf'})})
+   await api('/cloud-report/'+id)
+   await api('/cloud-report/'+id,'GET',{mode:'evidence'})
+   await api('/cloud-report/'+id,'GET',{mode:'invalid'})
+   assert.deepEqual(calls.map(x=>x[0]),['/api/member/workspace/cases/'+id+'/report?mode=brief','/api/member/workspace/cases/'+id+'/report?mode=evidence','/api/member/workspace/cases/'+id+'/report?mode=brief'])
+   assert.deepEqual(downloaded,['jurischron-case-brief.pdf','jurischron-case-evidence.pdf','jurischron-case-brief.pdf'])
+   assert.ok(calls.every(x=>x[1].download===true))
+ }finally{globalThis.document=previous;globalThis.setTimeout=prevTimer}
+})

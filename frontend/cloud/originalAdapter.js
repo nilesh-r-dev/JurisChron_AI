@@ -123,7 +123,10 @@ export function originalAdapter(api){
       return req('/documents/'+idPath(m[1]),method,method==='PATCH'?{filename:data.filename}:undefined)
     if((m=clean.match(/^\/cloud-index\/([a-f0-9-]+)$/i))&&method==='POST')return req('/documents/'+idPath(m[1])+'/index','POST')
     if((m=clean.match(/^\/cloud-download\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/documents/'+idPath(m[1])+'/download',data?.filename||'document')
-    if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report','jurischron-case-report.pdf')
+    if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET'){
+      const mode=data?.mode==='evidence'?'evidence':'brief'
+      return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report?mode='+mode,'jurischron-case-'+mode+'.pdf')
+    }
     if(clean==='/shared-search'&&method==='POST'){
       const v=await req('/shared/search','POST',{question:data.question,mode:data.mode||'all'})
       return {...v,answer:cleanPublicAnswer(v.answer,v.sources||[]),sources:(v.sources||[]).map(shapeSource)}

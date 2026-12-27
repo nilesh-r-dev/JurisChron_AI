@@ -45,8 +45,16 @@ def parse_docx(data):
         raw=z.read(xml).decode('utf-8-sig')
         if re.search(r'<!\s*(DOCTYPE|ENTITY)',raw,re.I):raise ValueError()
         root=ET.fromstring(raw)
-        # Paragraphs, including table cell paragraphs, in original XML order.
-        return '\n'.join(''.join(e.text or '' for e in p.iter(W+'t')) for p in root.iter(W+'p'))
+        # Preserve hard line breaks and tabs inside a Word paragraph, not
+        # just text runs. Existing document/table order is unchanged.
+        def paragraph(p):
+            pieces=[]
+            for e in p.iter():
+                if e.tag==W+'t':pieces.append(e.text or '')
+                elif e.tag in (W+'br',W+'cr'):pieces.append('\n')
+                elif e.tag==W+'tab':pieces.append('\t')
+            return ''.join(pieces)
+        return '\n'.join(paragraph(p) for p in root.iter(W+'p'))
 
 def image_text(data,media):
     # Run only inside the bounded extraction process. Models are installed at
