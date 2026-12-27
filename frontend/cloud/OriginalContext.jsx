@@ -6,6 +6,7 @@ import OriginalApp from '../src/App'
 import { request,currentSession } from './client.js'
 import { originalAdapter } from './originalAdapter.js'
 const Context=createContext(null)
+export function useWorkspaceAccountActions(){const c=useContext(Context);return c?{user:c.user,openProfile:c.onEdit,logout:c.onLogout}:null}
 export function useWorkspaceAccount(){return useContext(Context)?.user||null}
 export function useWorkspaceApi(){const c=useContext(Context);if(!c)throw Error('Private workspace unavailable');return c.api}
 export function useMemberWorkspace(){return true}
