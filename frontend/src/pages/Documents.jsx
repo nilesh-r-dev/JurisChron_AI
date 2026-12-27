@@ -92,7 +92,7 @@ function Documents({ ui }) {
           hidden
           type="file"
           multiple
-          accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.png,.jpg,.jpeg'}
+          accept={ui.cloud?".pdf,.docx,.txt,.jpg,.jpeg,.png,.webp":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.png,.jpg,.jpeg'}
           onChange={event => {
 
             const files = Array.from(event.target.files);

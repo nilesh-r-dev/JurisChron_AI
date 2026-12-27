@@ -43,15 +43,21 @@ export async function downloadBlob(api,path,filename){
 export function originalAdapter(api){
   const req=(path,method='GET',json)=>api(root+path,{method,...(json===undefined?{}:{json})})
   async function upload(id,files){
-    for(const f of files)validateFile(f)
-    const failures=[]
+    const index_warnings=[],upload_warnings=[]
+    let uploaded_count=0
     for(const f of files){
-      const doc=await api(root+'/cases/'+idPath(id)+'/documents?filename='+encodeURIComponent(f.name),{method:'POST',file:f})
+      let doc
+      try{
+        validateFile(f)
+        doc=await api(root+'/cases/'+idPath(id)+'/documents?filename='+encodeURIComponent(f.name),{method:'POST',file:f})
+        uploaded_count++
+      }catch(e){upload_warnings.push(f.name+': '+e.message);continue}
       try{const indexed=await req('/documents/'+idPath(doc.id)+'/index','POST')
-        if(!['ready','partial'].includes(indexed.index_status))failures.push(f.name+': '+indexed.index_status)
-      }catch{failures.push(f.name+': indexing unavailable; retry from Documents')}
+        if(indexed.index_status==='no_text'&&/\.(jpg|jpeg|png|webp)$/i.test(f.name))continue
+        if(!['ready','partial'].includes(indexed.index_status))index_warnings.push(f.name+': '+indexed.index_status)
+      }catch{index_warnings.push(f.name+': indexing unavailable; retry from Documents')}
     }
-    return failures
+    return {uploaded_count,index_warnings,upload_warnings,warnings:[...upload_warnings,...index_warnings]}
   }
   const adapter=async(path,method='GET',data)=>{
     const clean=path.split('?')[0]
@@ -96,8 +102,8 @@ export function originalAdapter(api){
       if(!files.length)throw Error('Choose a document')
       for(const f of files)validateFile(f)
       const c=await req('/cases','POST',{title:files[0].name.slice(0,200)})
-      const failures=await upload(c.id,files)
-      return {case_id:c.id,index_warnings:failures}
+      const result=await upload(c.id,files)
+      return {case_id:c.id,...result}
     }
     if((m=clean.match(/^\/document-pages\/([a-f0-9-]+)(?:\/(\d+))?$/i))&&method==='GET'){
       const base='/workspace/cases/'+idPath(m[1])+'/records'
@@ -107,7 +113,7 @@ export function originalAdapter(api){
     }
     if((m=clean.match(/^\/timeline\/([a-f0-9-]+)$/i))&&method==='GET')return req('/workspace/cases/'+idPath(m[1])+'/timeline')
     if((m=clean.match(/^\/cloud-documents\/([a-f0-9-]+)$/i))&&method==='GET')return req('/cases/'+idPath(m[1])+'/documents')
-    if((m=clean.match(/^\/cloud-upload\/([a-f0-9-]+)$/i))&&method==='POST')return {warnings:await upload(m[1],data)}
+    if((m=clean.match(/^\/cloud-upload\/([a-f0-9-]+)$/i))&&method==='POST')return upload(m[1],data)
     if((m=clean.match(/^\/cloud-index\/([a-f0-9-]+)$/i))&&method==='POST')return req('/documents/'+idPath(m[1])+'/index','POST')
     if((m=clean.match(/^\/cloud-download\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/documents/'+idPath(m[1])+'/download',data?.filename||'document')
     if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report','jurischron-case-report.pdf')

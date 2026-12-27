@@ -9,6 +9,7 @@ from urllib.parse import quote
 from urllib.request import Request as HTTPRequest,build_opener
 from urllib.error import HTTPError,URLError
 from uuid import UUID
+from PIL import Image
 from fastapi import APIRouter,Depends,HTTPException,Query,Request
 from fastapi.responses import Response
 from pydantic import BaseModel,ConfigDict,Field
@@ -17,7 +18,8 @@ from backend.cloud_auth import verified_identity,upstream,clean_response,config,
 router=APIRouter(prefix='/api/member')
 MAX_FILE=10*1024*1024
 UPLOAD_SLOTS=threading.BoundedSemaphore(2)
-MEDIA={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.txt':'text/plain'}
+MEDIA={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.txt':'text/plain','.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}
+IMAGE_FORMATS={'.jpg':'JPEG','.jpeg':'JPEG','.png':'PNG','.webp':'WEBP'}
 
 class CaseInput(BaseModel):
     model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
@@ -31,7 +33,7 @@ def file_type(filename,data):
         raise HTTPException(422,'Invalid file name')
     extension='.'+filename.lower().rsplit('.',1)[-1]
     if extension not in MEDIA:
-        raise HTTPException(415,'Only PDF, DOCX and TXT are supported')
+        raise HTTPException(415,'Only PDF, DOCX, TXT, JPG, PNG and WEBP are supported')
     if extension=='.pdf' and not data.startswith(b'%PDF-'):
         raise HTTPException(422,'File is not a PDF')
     if extension=='.txt':
@@ -47,6 +49,14 @@ def file_type(filename,data):
                     raise ValueError('Invalid DOCX')
         except (ValueError,zipfile.BadZipFile,OverflowError):
             raise HTTPException(422,'DOCX file is invalid or too large to process') from None
+    if extension in IMAGE_FORMATS:
+        try:
+            with Image.open(io.BytesIO(data),formats=[IMAGE_FORMATS[extension]]) as image:
+                if image.width*image.height>24000000 or getattr(image,'n_frames',1)!=1:
+                    raise ValueError('Image is too large or animated')
+                image.verify()
+        except (OSError,ValueError,SyntaxError,Image.DecompressionBombError):
+            raise HTTPException(422,'Invalid image, animated image, or image exceeds 24 megapixels') from None
     return MEDIA[extension]
 
 def storage_request(token,path,data=None,media_type=None):
@@ -113,7 +123,7 @@ async def upload_document(case_id:UUID,request:Request,filename:str=Query(min_le
             buf.extend(chunk)
         if not buf: raise HTTPException(422,'Empty document')
         data=bytes(buf)
-        media=file_type(filename,data)
+        media=await asyncio.to_thread(file_type,filename,data)
         digest=hashlib.sha256(data).hexdigest()
         reserved=validate_metadata(await asyncio.to_thread(rpc,'jc_reserve_document',token,{'p_case_id':str(case_id),'p_filename':filename,'p_size_bytes':len(data),'p_media_type':media,'p_sha256':digest}),uid)
         args={'p_document_id':str(UUID(reserved['id']))}

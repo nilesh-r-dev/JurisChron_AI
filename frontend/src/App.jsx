@@ -316,7 +316,7 @@ export default function App() {
       newChat(result.case_id);
 
       await refresh();
-      if(result.index_warnings?.length)setError("Files stored; indexing needs review: "+result.index_warnings.join("; "));
+      if(result.upload_warnings?.length||result.index_warnings?.length)setError([result.upload_warnings?.length?`${result.uploaded_count} of ${files.length} files uploaded. ${result.upload_warnings.join("; ")}`:"",result.index_warnings?.length?"Indexing needs review: "+result.index_warnings.join("; "):""].filter(Boolean).join(" "));
     });
   }
 

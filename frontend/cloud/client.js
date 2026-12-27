@@ -19,7 +19,7 @@ export async function request(path, { session, method = 'GET', json, file, downl
     r = await fetch(path, { method, headers, body: file ?? (json === undefined ? undefined : JSON.stringify(json)), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(115000) })
   } catch { throw new Error('Could not connect. Please try again shortly.') }
   if (!r.ok) {
-    const errors = {401:'Your session is no longer valid. Sign out and sign in again.',403:'This record is not available to your account.',404:'The requested record was not found.',409:'The workspace limit was reached or the file could not be stored.',413:'The file is too large.',415:'Only PDF, DOCX and TXT are supported.',422:'Please check your input or file format.',429:'Too many requests. Wait briefly before retrying.'}
+    const errors = {401:'Your session is no longer valid. Sign out and sign in again.',403:'This record is not available to your account.',404:'The requested record was not found.',409:'The workspace limit was reached or the file could not be stored.',413:'The file is too large.',415:'Only PDF, DOCX, TXT, JPG, PNG and WEBP are supported.',422:'Please check your input or file format.',429:'Too many requests. Wait briefly before retrying.'}
     throw new Error(errors[r.status] ?? 'Could not complete your request. Please retry.')
   }
   if (download) {
@@ -59,7 +59,7 @@ export async function currentSession(client, uid) {
 export function validateFile(file) {
   if (!file || !file.size) throw new Error('Please select a non-empty file.')
   if (file.size > MAX_BYTES) throw new Error('Maximum file size is 10 MB.')
-  if (!/\.(pdf|docx|txt)$/i.test(file.name)) throw new Error('Only PDF, DOCX and TXT are supported.')
+  if (!/\.(pdf|docx|txt|jpg|jpeg|png|webp)$/i.test(file.name)) throw new Error('Only PDF, DOCX, TXT, JPG, PNG and WEBP are supported.')
   if (file.name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(file.name)) throw new Error('Invalid file name.')
 }
 export const normalizeEmail = value => String(value || '').trim().toLowerCase()

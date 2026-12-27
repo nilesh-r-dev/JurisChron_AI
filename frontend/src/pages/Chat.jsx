@@ -166,7 +166,7 @@ export default function Chat() {
               multiple
               hidden
               ref={files}
-              accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
+              accept={ui.cloud?".pdf,.docx,.txt,.jpg,.jpeg,.png,.webp":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
               onChange={event => {
                 const selected = Array.from(event.target.files);
                 event.target.value = "";

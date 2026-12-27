@@ -46,6 +46,9 @@ def parse_docx(data):
 
 def extract(data,media):
     if not data or len(data)>MAX_FILE:raise ValueError()
+    # Original image bytes remain private and downloadable; no cloud OCR is claimed.
+    if media in ('image/jpeg','image/png','image/webp'):
+        return {'index_status':'no_text','chunks':[]}
     partial=False
     if media=='application/pdf':
         import logging

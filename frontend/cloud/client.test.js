@@ -5,6 +5,8 @@ test('IDs and supported file types',()=>{
  assert.throws(()=>idPath('../private'))
  assert.equal(idPath('00000000-0000-4000-8000-000000000a01'),'00000000-0000-4000-8000-000000000a01')
  validateFile({name:'case.pdf',size:100})
+ for(const name of ['photo.JPG','photo.jpeg','scan.png','photo.webp']) validateFile({name,size:100})
+ assert.throws(()=>validateFile({name:'unsafe.svg',size:5}))
  assert.throws(()=>validateFile({name:'bad.exe',size:1}))
  assert.throws(()=>validateFile({name:'oversized.pdf',size:10*1024*1024+1}))
  assert.throws(()=>validateFile({name:'a/b.txt',size:4}))

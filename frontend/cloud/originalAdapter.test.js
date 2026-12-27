@@ -77,3 +77,18 @@ test('private case processing only requested when explicitly enabled',async()=>{
  assert.equal(calls[1].allow_private_ai,true)
  assert.equal(calls[2].allow_private_ai,undefined)
 })
+
+
+test('multiple images upload to the same case and a failed file does not stop the batch',async()=>{
+ const calls=[];const api=originalAdapter(async(path,opts)=>{calls.push([path,opts]);if(path.includes('filename=bad.png'))throw Error('Invalid file');return path.endsWith('/index')?{index_status:'no_text'}:{id}})
+ const files=['first.png','bad.png','last.jpg'].map(name=>new File(['fixture'],name))
+ const result=await api('/cloud-upload/'+id,'POST',files)
+ assert.equal(result.uploaded_count,2)
+ assert.equal(result.upload_warnings.length,1)
+ assert.deepEqual(result.index_warnings,[])
+ assert.deepEqual(calls.filter(([p])=>p.includes('filename=')).map(([p,o])=>o.file.name),files.map(f=>f.name))
+ const form=new FormData();for(const file of [files[0],files[2]])form.append('files',file)
+ const created=await api('/upload-multiple','POST',form)
+ assert.equal(created.case_id,id);assert.equal(created.uploaded_count,2)
+ assert.equal(calls.filter(([p])=>p==='/api/member/cases').length,1)
+})

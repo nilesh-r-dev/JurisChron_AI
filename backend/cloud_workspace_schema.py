@@ -5,6 +5,9 @@ from backend.cloud_schema import connect_database, migration_data, verify_schema
 from backend.cloud_auth_schema import migration_data_v2,verify_auth_schema,verify_fn
 
 PATH=Path(__file__).with_name('cloud_workspace_v4.sql')
+IMAGE_MIGRATION=Path(__file__).with_name('cloud_images_v6.sql')
+BASE_MEDIA={'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','text/plain'}
+IMAGE_MEDIA={'image/jpeg','image/png','image/webp'}
 FUNCTIONS=('jc_list_cases()','jc_create_case(text)','jc_list_documents(uuid)','jc_reserve_document(uuid,text,integer,text,text)','jc_get_document(uuid)')
 POLICIES={
     'jc_private_documents_anon_closed':('RESTRICTIVE','anon','ALL'),
@@ -18,9 +21,15 @@ def migration_data_v4():
     sql=PATH.read_text(encoding='utf-8')
     return sql,hashlib.sha256(sql.encode('utf-8')).hexdigest()
 
+def image_migration_data():
+    sql=IMAGE_MIGRATION.read_text(encoding='utf-8')
+    return sql,hashlib.sha256(sql.encode('utf-8')).hexdigest()
+
 def verify_workspace(cur):
     cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=4')
     if cur.fetchone()!=(migration_data_v4()[1],): raise RuntimeError('Workspace migration checksum mismatch')
+    cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=6')
+    if cur.fetchone()!=(image_migration_data()[1],): raise RuntimeError('Image migration checksum mismatch')
     for name in FUNCTIONS:
         verify_fn(cur,'public.'+name,False)
         verify_fn(cur,'jc_auth_internal.'+name,True)
@@ -31,7 +40,7 @@ def verify_workspace(cur):
         raise RuntimeError('Unexpected private file policy')
     cur.execute("SELECT public,file_size_limit,allowed_mime_types FROM storage.buckets WHERE id='jc-private-documents'")
     bucket=cur.fetchone()
-    if not bucket or bucket[0] or not bucket[1] or bucket[1]>10485760 or set(bucket[2] or [])!={'application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','text/plain'}:
+    if not bucket or bucket[0] or not bucket[1] or bucket[1]>10485760 or set(bucket[2] or []) not in (BASE_MEDIA,BASE_MEDIA|IMAGE_MEDIA):
         raise RuntimeError('Private document bucket settings unsafe')
     cur.execute("SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid='storage.objects'::regclass")
     if cur.fetchone()!=(True,): raise RuntimeError('Storage RLS disabled')
@@ -52,5 +61,12 @@ def migrate_workspace():
                 cur.execute(sql,prepare=False)
                 cur.execute('INSERT INTO jc_cloud.schema_migrations(version,checksum) VALUES(4,%s)',(checksum,))
             elif existing!=(checksum,): raise RuntimeError('Workspace checksum mismatch')
+            image_sql,image_checksum=image_migration_data()
+            cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=6')
+            existing_images=cur.fetchone()
+            if existing_images is None:
+                cur.execute(image_sql,prepare=False)
+                cur.execute('INSERT INTO jc_cloud.schema_migrations(version,checksum) VALUES(6,%s)',(image_checksum,))
+            elif existing_images!=(image_checksum,): raise RuntimeError('Image migration checksum mismatch')
             verify_workspace(cur)
     print('PASS: private case and document APIs verified; quota and storage guards installed.',flush=True)
