@@ -85,10 +85,18 @@ test('multiple images upload to the same case and a failed file does not stop th
  const result=await api('/cloud-upload/'+id,'POST',files)
  assert.equal(result.uploaded_count,2)
  assert.equal(result.upload_warnings.length,1)
- assert.deepEqual(result.index_warnings,[])
+ assert.equal(result.index_warnings.length,2)
  assert.deepEqual(calls.filter(([p])=>p.includes('filename=')).map(([p,o])=>o.file.name),files.map(f=>f.name))
  const form=new FormData();for(const file of [files[0],files[2]])form.append('files',file)
  const created=await api('/upload-multiple','POST',form)
  assert.equal(created.case_id,id);assert.equal(created.uploaded_count,2)
  assert.equal(calls.filter(([p])=>p==='/api/member/cases').length,1)
+})
+
+
+test('indexed images show citations and OCR totals',async()=>{
+ const api=originalAdapter(async path=>path.endsWith('/index')?{index_status:'ready'}:{id})
+ const result=await api('/cloud-upload/'+id,'POST',['scan.jpg','scan.png'].map(name=>new File(['fixture'],name)))
+ assert.equal(result.uploaded_count,2);assert.equal(result.ocr_count,2);assert.deepEqual(result.index_warnings,[])
+ assert.equal(shapeTurn({id,status:'retrieved',answer:'Fixture [S1]',sources:[{filename:'scan.png',document_id:id,chunk_no:0,content:'Fixture'}]}).sources[0].source_reference,'OCR passage 1')
 })

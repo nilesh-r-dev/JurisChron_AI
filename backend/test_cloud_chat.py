@@ -42,6 +42,28 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(result.status_code,200)
             self.assertEqual(result.json()['status'],'not_found')
             self.assertEqual(r.call_args.args[1:],('Article 191','law'))
+    def test_image_questions_use_private_ocr_even_with_hosted_ai(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':UUID(ID),'title':'Image case'}
+        source=[{'filename':'scan.png','content':'Invoice Alpha 150000','document_id':ID,'chunk_no':0,'page_no':None,'source_kind':'private_case','source_reference':'OCR passage 1'}]
+        q='What is written in this image?'
+        first=Cursor([session,[],source])
+        saved={'id':UUID(ID),'seq':1,'question':q,'answer':chat.image_answer(source),'status':'retrieved','sources':source}
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
+                patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':q,'use_ollama':True,'allow_private_ai':True})
+        self.assertEqual(result.status_code,201)
+        self.assertIn('150000',result.json()['answer'])
+        self.assertEqual(result.json()['sources'][0]['source_reference'],'OCR passage 1')
+        generate.assert_not_called()
+        sql,args=next((sql,args) for sql,args in first.calls if 'jc_cloud.document_chunks' in sql)
+        self.assertIn('d.owner_id=%s AND d.case_id=%s',sql)
+        self.assertEqual(args[:2],(A,UUID(ID)))
+        self.assertIn('No readable image text',chat.image_answer([]))
+        self.assertIn('Relevant details',chat.image_answer(source,'What invoice details are in the image?'))
+        self.assertIn('150000',chat.image_answer(source,'What invoice details are in the image?'))
     def test_case_ownership_before_retrieval(self):
         self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
         with patch.object(chat,'db',return_value=fake_db(Cursor([None]))),patch.object(chat,'retrieve') as r:

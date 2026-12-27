@@ -5,6 +5,10 @@ import re
 import sys
 import zipfile
 from xml.etree import ElementTree as ET
+from pathlib import Path
+
+IMAGE_MEDIA={'image/jpeg':'JPEG','image/png':'PNG','image/webp':'WEBP'}
+OCR_DATA=Path(__file__).resolve().with_name('ocr_tessdata')
 
 MAX_FILE=10*1024*1024
 MAX_TEXT=160000
@@ -44,13 +48,39 @@ def parse_docx(data):
         # Paragraphs, including table cell paragraphs, in original XML order.
         return '\n'.join(''.join(e.text or '' for e in p.iter(W+'t')) for p in root.iter(W+'p'))
 
+def image_text(data,media):
+    # Run only inside the bounded extraction process. Models are installed at
+    # build time; neither Tesseract nor this worker sends data over the network.
+    from PIL import Image,ImageOps
+    from tesserocr import PyTessBaseAPI,OEM,PSM
+    with Image.open(io.BytesIO(data),formats=[IMAGE_MEDIA[media]]) as original:
+        if original.width*original.height>24000000 or getattr(original,'n_frames',1)!=1:
+            raise ValueError('Invalid image dimensions')
+        # JPEG draft reduces memory for large scans before decoding. Other
+        # formats are converted to grayscale before EXIF rotation/resizing.
+        original.draft('L',(1800,2200))
+        image=original.convert('L')
+    image=ImageOps.exif_transpose(image)
+    reduced=image.width>1800 or image.height>2200
+    image.thumbnail((1800,2200),Image.Resampling.LANCZOS)
+    image=ImageOps.autocontrast(image)
+    with PyTessBaseAPI(path=str(OCR_DATA),lang='eng+hin+mar',oem=OEM.LSTM_ONLY,psm=PSM.AUTO) as api:
+        api.SetImage(image)
+        text=api.GetUTF8Text() or ''
+        confidence=api.MeanTextConf()
+    if not any(c.isalnum() for c in text):
+        return '',False
+    # Label uncertain or reduced-resolution recognition as partial. Do not
+    # invent missing characters; leave the original file available for review.
+    return text,confidence<65 or reduced
+
 def extract(data,media):
     if not data or len(data)>MAX_FILE:raise ValueError()
-    # Original image bytes remain private and downloadable; no cloud OCR is claimed.
-    if media in ('image/jpeg','image/png','image/webp'):
-        return {'index_status':'no_text','chunks':[]}
     partial=False
-    if media=='application/pdf':
+    if media in IMAGE_MEDIA:
+        text,partial=image_text(data,media)
+        pages=((None,text),)
+    elif media=='application/pdf':
         import logging
         logging.disable(logging.CRITICAL)
         from pypdf import PdfReader
@@ -87,6 +117,8 @@ def main():
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS,(250*1024*1024,250*1024*1024))
+        # OCR is serialized by the backend and constrained even on a free
+        # instance. Document parsers retain their existing limits.
         resource.setrlimit(resource.RLIMIT_CPU,(12,13))
         resource.setrlimit(resource.RLIMIT_FSIZE,(1024*1024,1024*1024))
         result=extract(sys.stdin.buffer.read(MAX_FILE+1),sys.argv[1])

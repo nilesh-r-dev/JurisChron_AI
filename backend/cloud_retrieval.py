@@ -34,7 +34,8 @@ def verified_session_id(token,uid):
 def extract_bounded(data,media):
     try:
         p=subprocess.run([sys.executable,'-I',str(WORKER),media],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                         timeout=20,check=True,env={'PATH':'/usr/bin:/bin','PYTHONIOENCODING':'utf-8'},cwd='/tmp')
+                         timeout=65 if media in ('image/jpeg','image/png','image/webp') else 20,check=True,
+                         env={'PATH':'/usr/bin:/bin','PYTHONIOENCODING':'utf-8','OMP_THREAD_LIMIT':'1','OMP_NUM_THREADS':'1'},cwd='/tmp')
         if len(p.stdout)>2000000:raise ValueError()
         result=json.loads(p.stdout)
         if result['index_status'] not in ('ready','partial','no_text','failed') or not isinstance(result['chunks'],list):raise ValueError()

@@ -1,6 +1,7 @@
 import { idPath, validateFile } from './client.js'
 const root='/api/member'
 const pendingStates=['queued','running']
+const imageName=name=>/\.(jpg|jpeg|png|webp)$/i.test(name||'')
 const retryText='Could not generate a response. Please try again.'
 const fallbackPrefixes=[
   'Ollama is offline. These passages are directly retrieved from your selected case.',
@@ -31,7 +32,7 @@ export function displayTurnAnswer(t){
 }
 export const shapeSession=s=>({...s,session_id:s.id})
 export const shapeCase=c=>({...c,case_id:c.id,case_number:c.title,page_count:null})
-export const shapeSource=(s,i)=>({...s,citation_id:s.citation_id||'S'+(i+1),text:s.content??s.text??'',source_reference:s.source_reference||(s.page_no?'PDF page '+s.page_no+' · ':'')+'Passage '+(s.chunk_no+1)})
+export const shapeSource=(s,i)=>({...s,citation_id:s.citation_id||'S'+(i+1),text:s.content??s.text??'',source_reference:s.source_reference||(imageName(s.filename)?'OCR passage '+(s.chunk_no+1):(s.page_no?'PDF page '+s.page_no+' · ':'')+'Passage '+(s.chunk_no+1))})
 export const shapeTurn=t=>({...t,cloud:true,member_turn_id:['queued','running'].includes(t.status)?null:t.id,answer:displayTurnAnswer(t),sources:(t.sources||[]).map(shapeSource)})
 export const shapeMessage=t=>({question:t.question,answer:shapeTurn(t).answer,response:shapeTurn(t)})
 export async function downloadBlob(api,path,filename){
@@ -44,7 +45,7 @@ export function originalAdapter(api){
   const req=(path,method='GET',json)=>api(root+path,{method,...(json===undefined?{}:{json})})
   async function upload(id,files){
     const index_warnings=[],upload_warnings=[]
-    let uploaded_count=0
+    let uploaded_count=0,ocr_count=0,ocr_partial_count=0
     for(const f of files){
       let doc
       try{
@@ -53,11 +54,14 @@ export function originalAdapter(api){
         uploaded_count++
       }catch(e){upload_warnings.push(f.name+': '+e.message);continue}
       try{const indexed=await req('/documents/'+idPath(doc.id)+'/index','POST')
-        if(indexed.index_status==='no_text'&&/\.(jpg|jpeg|png|webp)$/i.test(f.name))continue
-        if(!['ready','partial'].includes(indexed.index_status))index_warnings.push(f.name+': '+indexed.index_status)
+        if(imageName(f.name)){
+          if(indexed.index_status==='ready')ocr_count++
+          else if(indexed.index_status==='partial'){ocr_count++;ocr_partial_count++;index_warnings.push(f.name+': OCR text may be incomplete')}
+          else index_warnings.push(f.name+(indexed.index_status==='no_text'?': no readable text found':': OCR could not finish; retry from Documents'))
+        }else if(!['ready','partial'].includes(indexed.index_status))index_warnings.push(f.name+': '+indexed.index_status)
       }catch{index_warnings.push(f.name+': indexing unavailable; retry from Documents')}
     }
-    return {uploaded_count,index_warnings,upload_warnings,warnings:[...upload_warnings,...index_warnings]}
+    return {uploaded_count,ocr_count,ocr_partial_count,index_warnings,upload_warnings,warnings:[...upload_warnings,...index_warnings]}
   }
   const adapter=async(path,method='GET',data)=>{
     const clean=path.split('?')[0]
@@ -107,7 +111,7 @@ export function originalAdapter(api){
     }
     if((m=clean.match(/^\/document-pages\/([a-f0-9-]+)(?:\/(\d+))?$/i))&&method==='GET'){
       const base='/workspace/cases/'+idPath(m[1])+'/records'
-      const page=(r,i)=>({...r,page_number:i,source_page:r.page_no,filename:r.filename+(r.page_no?' · PDF page '+r.page_no:' · Passage '+(r.chunk_no+1)),total_lines:r.total_lines})
+      const page=(r,i)=>({...r,page_number:i,source_page:r.page_no,filename:r.filename+(imageName(r.filename)?' · OCR passage '+(r.chunk_no+1):r.page_no?' · PDF page '+r.page_no:' · Passage '+(r.chunk_no+1)),total_lines:r.total_lines})
       if(m[2]){const r=await req(base+'/'+Number(m[2]));return {results:[{...page(r,Number(m[2])),text:r.content}]}}
       const d=await req(base);return {pages:d.records.map(r=>page(r,r.record_index))}
     }

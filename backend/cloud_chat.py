@@ -214,9 +214,58 @@ def session_detail(sid:UUID,identity=Depends(verified_identity)):
     return clean_response({'session':s,'turns':turns,'worker_online':ai_available()})
 
 
+IMAGE_QUESTION=re.compile(r'\b(?:images?|photos?|pictures?|screenshots?|scans?|photographs?|ocr)\b|\.(?:jpe?g|png|webp)\b',re.I)
+
+def image_sources(c,uid,case_id,question):
+    # Runs only in db(identity) after session(c,uid,sid) has verified ownership.
+    # The same owner and case are enforced on both the document and chunk join.
+    ignored={'image','images','photo','photos','picture','pictures','screenshot','screenshots','scan','scans','ocr','read','written','extract','text','describe'}
+    keywords=sorted(case_summary.terms(question)-ignored)[:20]
+    q=' OR '.join(keywords)
+    c.execute("""SELECT d.id::text AS document_id,d.filename,p.chunk_no,p.page_no,p.content,
+               'private_case' AS source_kind,
+               'OCR passage '||(p.chunk_no+1)::text AS source_reference
+        FROM jc_cloud.documents d JOIN jc_cloud.document_chunks p
+          ON p.owner_id=d.owner_id AND p.document_id=d.id
+        WHERE d.owner_id=%s AND d.case_id=%s AND d.media_type IN ('image/jpeg','image/png','image/webp')
+          AND d.index_status IN ('ready','partial')
+        ORDER BY (position(lower(d.filename) in lower(%s))>0) DESC,
+          ts_rank_cd(p.search_vector,websearch_to_tsquery('pg_catalog.simple'::regconfig,%s)) DESC,
+          p.chunk_no,d.filename,d.id LIMIT 8""",(uid,case_id,question[:2000],q))
+    return c.fetchall()
+
+def image_answer(sources,question='',focus=None):
+    if not sources:
+        return 'No readable image text has been indexed in this case. Open Documents and select Run OCR beside an image if needed. Photos without text cannot be visually interpreted by private source search.'
+    parts=[]
+    q=focus or question
+    # When asked for analysis rather than a literal transcription, reuse the
+    # private source-only date, timeline and case summarizer on OCR passages.
+    if case_summary.requested_dates(q) or case_summary.TIMELINE.search(q) or case_summary.OVERVIEW.search(q):
+        parts.append(case_summary.summarize(question,sources,q))
+    else:
+        # Surface matching lines from document forms even when the OCR text
+        # lacks sentence punctuation. A quote, not an inferred field value.
+        ignored={'image','images','photo','photos','picture','pictures','screenshot','screenshots','scan','scans','ocr','read','written','extract','text','describe'}
+        keys=case_summary.terms(q)-ignored
+        matches=[]
+        for i,source in enumerate(sources,1):
+            for line in source['content'].splitlines():
+                overlap=keys & case_summary.terms(line)
+                if overlap:matches.append((-len(overlap),i,line))
+        if matches:
+            parts.append('### Relevant details\n\n'+'\n'.join('- '+case_summary.format_piece(line,i,380) for _,i,line in sorted(matches)[:5]))
+    parts.append('### Text found in the uploaded images')
+    for i,source in enumerate(sources,1):
+        parts.append(case_summary.safe_md(source['content'][:1500])+' [S'+str(i)+']')
+    parts.append('These are OCR-derived excerpts, not a visual interpretation. Check important names, dates and amounts with the original images.')
+    return '\n\n'.join(parts)
+
 def use_case_context(question, case_id):
     if not case_id:
         return False
+    if IMAGE_QUESTION.search(question):
+        return True
     if case_summary.OVERVIEW.search(question) or case_summary.TIMELINE.search(question) or case_summary.requested_dates(question):
         return True
 
@@ -293,6 +342,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         history=previous(c,uid,sid)
         focus=case_summary.focus(payload.question,history)
         case_context=use_case_context(focus,s['case_id'])
+        image_context=bool(s['case_id'] and IMAGE_QUESTION.search(focus+' '+payload.question))
+        if image_context:case_context=True
+        private_image_sources=image_sources(c,uid,s['case_id'],focus) if image_context else None
         if s['case_id'] and case_summary.is_followup(payload.question) and not history:
             case_context=True
         # Public legal follow-ups use only re-retrieved approved sources. For
@@ -316,7 +368,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 learned=knowledge.lookup(c,uid,focus)
             if not learned and not private_followup and payload.use_ollama and len(chat_topics(retrieval_query))==1:
                 saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
-    sources=retrieve(token,s['case_id'],payload.question,history) if case_context else (learned['sources'] if learned else public_sources)
+    sources=private_image_sources if image_context else (retrieve(token,s['case_id'],payload.question,history) if case_context else (learned['sources'] if learned else public_sources))
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
@@ -356,7 +408,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             answer=fallback(payload.question,sources,mode)
             if case_context:
                 status='retrieved' if sources else 'not_found'
-                answer=case_summary.summarize(payload.question,sources,focus)
+                answer=image_answer(sources,payload.question,focus) if image_context else case_summary.summarize(payload.question,sources,focus)
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(retrieval_query,[])
             elif not sources and not case_context and status!='ok':

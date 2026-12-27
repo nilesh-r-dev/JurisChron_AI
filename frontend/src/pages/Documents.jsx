@@ -84,7 +84,7 @@ function Documents({ ui }) {
 
         <div>
           <h1>Documents</h1>
-          <p>{member?"Inspect extracted PDF, DOCX and text passages.":"Inspect extracted PDF pages, OCR text and document records."}</p>
+          <p>{member?"Inspect extracted document and image text.":"Inspect extracted PDF pages, OCR text and document records."}</p>
         </div>
 
         <input
