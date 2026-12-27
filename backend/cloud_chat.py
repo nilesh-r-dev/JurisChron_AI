@@ -252,6 +252,39 @@ def use_case_context(question, case_id):
     return True
 
 
+GENERAL_INFORMATION_HEADING='General information (not verified against the library)'
+
+def chat_topics(question):
+    """Bound retrieval of independently asked topics. Ordinary prompts stay intact."""
+    parts=re.split(r'(?<=\?)\s+|\n+\s*(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
+    return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:4] or [question]
+
+def public_chat_sources(c,question):
+    """Try each clearly separated legal topic; keep citation evidence in fair order."""
+    groups=[shared.search(c,part) for part in chat_topics(question) if shared.is_legal(part)]
+    out=[];seen=set()
+    for rank in range(8):
+        for group in groups:
+            if rank>=len(group):continue
+            source=group[rank]
+            key=(source.get('source_id'),source.get('chunk_no'),source.get('source_reference'))
+            if key not in seen:
+                seen.add(key);out.append(source)
+                if len(out)==8:return out
+    return out
+
+def hosted_checked_answer(answer,sources,question,legal_general):
+    """Allow unsourced general education, never pretend an unmatched passage is a citation."""
+    if sources and answer.strip() and len(answer)<=10000 and not re.search(r'\[S\d+\]',answer):
+        # Only accept a wholly ungrounded answer when the model explicitly
+        # labels it. Drop unrelated retrieved excerpts from the displayed turn.
+        if GENERAL_INFORMATION_HEADING.casefold() in answer.casefold():
+            return 'draft',answer.strip(),[]
+    status,text=checked_answer(answer,sources,question,False)
+    if status=='draft' and legal_general and not sources and GENERAL_INFORMATION_HEADING.casefold() not in text.casefold():
+        text='**'+GENERAL_INFORMATION_HEADING+'**\n\n'+text
+    return status,text,sources
+
 @router.post('/chat/sessions/{sid}/turns')
 def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     token,uid,_=identity
@@ -272,7 +305,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 query=focus+'\nFollow-up: '+payload.question
         retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
         legal_general=not case_context and shared.is_legal(retrieval_query)
-        public_sources=shared.search(c,retrieval_query) if legal_general else []
+        public_sources=public_chat_sources(c,retrieval_query) if legal_general else []
         learned=saved=None
         private_followup=bool(not s['case_id'] and case_summary.is_followup(payload.question)
             and any(any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or [])) for h in history))
@@ -281,7 +314,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             # stay owner-only and never become model prompts or shared sources.
             if not public_sources or private_followup:
                 learned=knowledge.lookup(c,uid,focus)
-            if not learned and not private_followup and payload.use_ollama:
+            if not learned and not private_followup and payload.use_ollama and len(chat_topics(retrieval_query))==1:
                 saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
     sources=retrieve(token,s['case_id'],payload.question,history) if case_context else (learned['sources'] if learned else public_sources)
     # Owner explicitly chose private source-only processing. Selected case
@@ -340,10 +373,11 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     # No DB lock or connection spans the external request. Reserve an owned,
     # non-claimable running turn first, then complete the exact lease.
     if hosted_lease:
+        final_sources=sources
         try:
             model_question=query if not s['case_id'] and case_summary.is_followup(payload.question) else payload.question
             text=qwen.generate(model_question,sources,[],False,False)
-            status,answer=checked_answer(text,sources,retrieval_query,False)
+            status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
         except qwen.HostedError as exc:
             status,answer=checked_answer('',sources,retrieval_query,True)
             if not sources:
@@ -354,11 +388,11 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 elif exc.kind in ('connection_timeout','connection_failed','tls_failed','provider_unavailable'):
                     answer='AI service could not connect. Please try again shortly.'
         with db(identity) as c:
-            c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s "
+            c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s,sources=%s::jsonb "
                 "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "
                 "AND NOT ("+MAX_AGE_SQL+") "
                 "RETURNING id,seq,question,answer,status,sources,created_at",
-                (status,answer,uid,sid,turn['id'],hosted_lease))
+                (status,answer,json.dumps(final_sources),uid,sid,turn['id'],hosted_lease))
             row=c.fetchone()
             if not row:raise HTTPException(409,'Conversation changed; refresh and try again')
             turn=serialize(row)
