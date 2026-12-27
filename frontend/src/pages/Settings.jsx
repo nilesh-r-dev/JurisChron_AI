@@ -1,14 +1,20 @@
+import { Check, ChevronRight, LogOut, UserRound } from "lucide-react";
 import ThemePicker from "../components/ThemePicker";
+import { useWorkspaceAccountActions } from "../components/AuthGate";
+import "./Settings.css";
 import { AiPrivacyText } from "../components/AiPrivacy";
 import { useState } from "react";
 import Markdown from "../components/WorkspaceMarkdown";
 import remarkGfm from "remark-gfm";
 
 import SourceCitation from "../components/SourceCitation";
-import { useWorkspaceApi, useMemberWorkspace } from "../hooks/useWorkspaceApi";
+import { useWorkspaceApi } from "../hooks/useWorkspaceApi";
 
 export default function Settings({ ui }) {
-  const api=useWorkspaceApi(), member=useMemberWorkspace();
+  const api = useWorkspaceApi();
+  const account = useWorkspaceAccountActions();
+  const user = account?.user;
+  const profileName = user?.profile?.name || user?.name || "User profile";
 
   const [question, setQuestion] = useState("");
   const [language, setLanguage] = useState("mr");
@@ -57,28 +63,51 @@ export default function Settings({ ui }) {
 
       <h1>Settings</h1>
 
-      <div className="dashboard-panel">
-
-        <h2>Appearance</h2>
-<ThemePicker />
-<small>Your theme is saved in this browser.</small>
-
-      </div>
-
-      {ui.cloud&&<div className="dashboard-panel">
-        <h2>Data & privacy</h2>
-        <AiPrivacyText provider={ui.aiProvider} privateAllowed={ui.privateAiAllowed}/>
-        {ui.aiProvider==="groq"&&ui.privateAiAllowed&&<label className="service-row">
-          <span>Allow AI processing of relevant case excerpts and recent conversation</span>
-          <input type="checkbox" checked={ui.privateAiConsent===true} onChange={e=>ui.changePrivateAiConsent(e.target.checked)}/>
-        </label>}
-        {ui.learningOwner===true&&<details className="ai-privacy-control">
-          <summary>Service status</summary>
-          <div className="service-row"><span>Workspace</span><small>{ui.online===null?"Checking":ui.online?"Ready":"Unavailable"}</small></div>
-          <div className="service-row"><span>AI responses</span><small>{ui.workerOnline===null?"Checking":ui.workerOnline?"Configured":"Unavailable"}</small></div>
-          <button className="outline" disabled={ui.busy} onClick={ui.refresh}>Refresh status</button>
+      {user && <div className="dashboard-panel jc-settings-panel">
+        <h2>Account</h2>
+        <div className="jc-settings-list">
+          <button type="button" className="jc-settings-action" onClick={account.openProfile}>
+            <span className="jc-settings-icon"><UserRound size={20} /></span>
+            <span className="jc-settings-copy">
+              <strong>User profile</strong>
+              <span>{profileName}</span>
+              <small>{user.email}</small>
+            </span>
+            <span className="jc-settings-action-label">Edit profile</span>
+            <ChevronRight className="jc-settings-chevron" size={18} aria-hidden="true" />
+          </button>
+          <div className="jc-settings-account-row">
+            <span className="jc-settings-icon"><Check size={20} /></span>
+            <span className="jc-settings-copy">
+              <strong>Login</strong>
+              <small>Signed in</small>
+            </span>
+            <span className="jc-settings-tick" aria-hidden="true"><Check size={16} /></span>
+          </div>
+          <button type="button" className="jc-settings-action jc-settings-logout" disabled={account.signingOut} onClick={account.logout}>
+            <span className="jc-settings-icon"><LogOut size={20} /></span>
+            <span className="jc-settings-copy">
+              <strong>{account.signingOut ? "Signing out…" : "Log out"}</strong>
+              <small>Sign in again or switch accounts</small>
+            </span>
+            <ChevronRight className="jc-settings-chevron" size={18} aria-hidden="true" />
+          </button>
+        </div>
+        {ui.cloud && <details className="jc-settings-note">
+          <summary>AI data handling</summary>
+          <AiPrivacyText provider={ui.aiProvider} privateAllowed={ui.privateAiAllowed} />
+          {ui.aiProvider === "groq" && ui.privateAiAllowed && <label className="jc-settings-consent">
+            <input type="checkbox" checked={ui.privateAiConsent === true} onChange={e => ui.changePrivateAiConsent(e.target.checked)} />
+            <span>Allow AI processing of relevant case excerpts and recent conversation</span>
+          </label>}
         </details>}
       </div>}
+
+      <div className="dashboard-panel jc-settings-panel">
+        <h2>Themes</h2>
+        <ThemePicker />
+        <small>Your theme is saved in this browser.</small>
+      </div>
 
       {!ui.cloud&&<div className="dashboard-panel">
 
