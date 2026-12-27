@@ -1,0 +1,141 @@
+.jc-settings-panel h2 {
+  margin: 0 0 16px;
+}
+.jc-settings-list, .jc-theme-list {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.jc-settings-action, .jc-settings-account-row, .jc-theme-option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  width: 100%;
+  padding: 15px 16px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+}
+.jc-settings-list > * + *, .jc-theme-option + .jc-theme-option {
+  border-top: 1px solid var(--line);
+}
+.jc-settings-action:hover:not(:disabled), .jc-theme-option:hover {
+  background: var(--soft);
+}
+.jc-settings-action:focus-visible, .jc-theme-option:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.jc-settings-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--accent);
+}
+.jc-settings-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jc-settings-copy strong {
+  font-weight: 600;
+  font-size: 14px;
+}
+.jc-settings-copy > span, .jc-settings-action-label {
+  color: var(--muted);
+  font-size: 13px;
+}
+.jc-settings-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.jc-settings-logout .jc-settings-icon {
+  color: var(--danger);
+}
+.jc-settings-tick, .jc-theme-check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 23px;
+  height: 23px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.jc-settings-tick, .jc-theme-option:has(input:checked) .jc-theme-check {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.jc-settings-note {
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.jc-settings-note summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.jc-settings-note summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.jc-settings-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.5;
+}
+.jc-settings-consent input {
+  accent-color: var(--accent);
+}
+.jc-theme-list {
+  padding: 0;
+  margin: 0 0 12px;
+  min-width: 0;
+}
+.jc-theme-option {
+  position: relative;
+  cursor: pointer;
+}
+.jc-theme-option input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.jc-theme-swatch {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  width: 42px;
+  height: 32px;
+  border: 1px solid;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.jc-theme-swatch > span {
+  border-radius: 2px;
+  flex: 1;
+}
+.jc-theme-swatch > span + span {
+  flex: 2;
+}
+@media (max-width: 480px) {
+  .jc-settings-action, .jc-settings-account-row, .jc-theme-option {
+    gap: 10px;
+    padding: 12px;
+  }
+  .jc-settings-action-label {
+    display: none;
+  }
+}
