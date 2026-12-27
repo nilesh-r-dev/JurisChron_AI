@@ -1,7 +1,6 @@
 """Compatibility endpoints for original workspace pages. All queries scope to the
 verified account and active session; no ownership, grant or schema changes."""
 import re
-import io
 from uuid import UUID
 from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException
@@ -103,33 +102,16 @@ def rename(sid:UUID,payload:Rename,identity=Depends(verified_identity)):
 
 # Generate an authenticated, bounded report on demand; no public file link,
 # no local disk, no external model required.
-def report_bytes(title,rows):
-    from reportlab.lib.pagesizes import A4
-    from reportlab.pdfgen.canvas import Canvas
-    from reportlab.lib.utils import simpleSplit
-    out=io.BytesIO();canvas=Canvas(out,pagesize=A4,pageCompression=1)
-    w,h=A4;y=h-48
-    def line(text,bold=False):
-        nonlocal y
-        font='Helvetica-Bold' if bold else 'Helvetica'
-        # Helvetica cannot reliably render all scripts; refuse rather than corrupt them.
-        try:text.encode('cp1252')
-        except UnicodeEncodeError:raise HTTPException(422,'PDF report supports Latin-script text only; download the original documents for other scripts.') from None
-        for part in simpleSplit(text,font,10,w-88) or ['']:
-            if y<48:canvas.showPage();y=h-48
-            canvas.setFont(font,10);canvas.drawString(44,y,part);y-=14
-    line('JurisChron AI — Extracted case record report',True);line(title,True)
-    line('Sample records only. Extracts are not a judgment or verified legal conclusion.')
-    line('Up to 20 indexed passages; review original documents for complete context.')
-    for i,r in enumerate(rows[:20],1):
-        line('');line(f"[S{i}] {r['filename']} — "+(f"Page {r['page_no']}, " if r['page_no'] else '')+f"passage {r['chunk_no']+1}",True)
-        for paragraph in r['content'].splitlines():line(paragraph)
-    canvas.save();return out.getvalue()
+def report_bytes(title,rows,inventory=None):
+    from backend.cloud_report import build_report
+    return build_report(title,rows,inventory)
 
 @router.get('/workspace/cases/{case_id}/report')
 def report(case_id:UUID,identity=Depends(verified_identity)):
+    from backend.cloud_quality import owned_case_records,coverage
     with db(identity) as c:
         title=require_case(c,identity[1],case_id)['title']
-        rows=records(c,identity[1],case_id)
+        rows=owned_case_records(c,identity[1],case_id)
+        inventory=coverage(c,identity[1],case_id)
     if not rows:raise HTTPException(422,'Index at least one document before creating a report.')
-    return Response(report_bytes(title,rows),media_type='application/octet-stream',headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="jurischron-case-report.pdf"','X-Content-Type-Options':'nosniff'})
+    return Response(report_bytes(title,rows,inventory),media_type='application/octet-stream',headers={'Cache-Control':'no-store','Content-Disposition':'attachment; filename="jurischron-case-report.pdf"','X-Content-Type-Options':'nosniff'})

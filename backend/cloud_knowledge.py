@@ -23,10 +23,17 @@ def owner(c,uid):
 def lookup(c,uid,question,*,owner_verified=False):
     if not owner_verified and not owner(c,uid):
         return None
-    c.execute("""SELECT id,studio_metadata,status FROM jc_cloud.knowledge_sources
-        WHERE created_by=%s AND studio_metadata->>'kind'='lesson'
-        AND status IN ('draft','archived','published')
-        AND studio_metadata->>'question_key'=%s ORDER BY created_at DESC,id LIMIT 1""",(uid,key(question)))
+    c.execute("""WITH q AS (SELECT %s::uuid AS uid,%s::text AS question_key),
+        n AS (SELECT uid,question_key,
+          regexp_replace(question_key,'^(what (is|are)|define|explain|describe|tell me about) (an? |the )?','') AS concept FROM q)
+        SELECT s.id,s.studio_metadata,s.status FROM jc_cloud.knowledge_sources s CROSS JOIN n
+        WHERE s.created_by=n.uid AND s.studio_metadata->>'kind'='lesson'
+        AND s.status IN ('draft','archived','published')
+        AND (s.studio_metadata->>'question_key'=n.question_key OR
+          (length(n.concept)>=4 AND n.question_key<>n.concept
+           AND s.studio_metadata->>'question_key' ~ '^(what (is|are)|define|explain|describe|tell me about) '
+           AND regexp_replace(s.studio_metadata->>'question_key','^(what (is|are)|define|explain|describe|tell me about) (an? |the )?','')=n.concept))
+        ORDER BY (s.studio_metadata->>'question_key'=n.question_key) DESC,s.created_at DESC,s.id LIMIT 1""",(uid,key(question)))
     lesson=c.fetchone()
     if lesson:
         m=lesson['studio_metadata']
@@ -56,7 +63,7 @@ def lookup(c,uid,question,*,owner_verified=False):
     required=set(terms)
     for r in rows:
         candidates=sentences(complete_text(r['text']))
-        ranked=sorted(candidates,key=lambda p:-len(required & set(words(p)))) 
+        ranked=sorted(candidates,key=lambda p:(-len(required & set(words(p))),-min(len(p),350))) 
         good=[p for p in ranked if required & set(words(p))]
         if not good:continue
         # A source chunk must support all requested search terms before it

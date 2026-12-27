@@ -19,6 +19,7 @@ from backend import cloud_shared as shared
 from backend import cloud_qwen as qwen
 from backend import cloud_case_summary as case_summary
 from backend import cloud_knowledge as knowledge
+from backend import cloud_quality as quality
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -121,10 +122,17 @@ def fallback(question,sources,mode):
     return ('No relevant indexed case passage was found. Try a specific keyword or index the document.' if mode=='retrieved'
             else 'AI generation is temporarily unavailable. Please try again or search your case documents.')
 
-def retrieve(token,case_id,question,history):
+def retrieve(token,case_id,question,history,identity=None):
     if not case_id:return []
-    # Every re-query uses the authenticated RPC and the same immutable case ID.
     focus=case_summary.focus(question,history)
+    if identity is not None:
+        # Privileged connection revalidates the user/session, still enforcing the
+        # exact owner and case at every join. No external provider sees these rows.
+        with db(identity) as c:
+            rows=quality.owned_case_records(c,identity[1],case_id)
+        broad=bool(case_summary.TIMELINE.search(question) or case_summary.TIMELINE.search(focus))
+        return quality.select_sources(rows,focus,overview=broad)
+    # Compatibility path for callers of the earlier authenticated RPC.
     dates=case_summary.requested_dates(focus) or case_summary.requested_dates(question)
     broad=bool(case_summary.OVERVIEW.search(focus) or case_summary.TIMELINE.search(focus) or case_summary.TIMELINE.search(question))
     def lookup(q,overview):
@@ -310,7 +318,25 @@ def chat_topics(question):
 
 def public_chat_sources(c,question):
     """Try each clearly separated legal topic; keep citation evidence in fair order."""
-    groups=[shared.search(c,part) for part in chat_topics(question) if shared.is_legal(part)]
+    topics=[]
+    for part in chat_topics(question):
+        if not shared.is_legal(part):continue
+        # Compare explicitly named sections/articles of one identifiable Act.
+        # A bare 'section 99' or ambiguous cross-Act request stays unguessed.
+        if shared.exact_ref(part) is False:
+            acts=shared.act_names(part)
+            refs=re.findall(shared.MARK+r'\s*'+shared.NUMBER,part,re.I)
+            refs=list(dict.fromkeys(x.upper() for x in refs))
+            if len(refs)>1 and (len(acts)==1 or (not acts and re.search(r'\barticles?\b',part,re.I))):
+                act=acts[0] if acts else 'Constitution'
+                # ACTS keys aren't all human names. Use the actual Act phrase.
+                match=re.search(shared.ACTS[act],part,re.I)
+                name=match.group() if match else 'Constitution of India'
+                label='Article' if act=='Constitution' else 'Section'
+                topics.extend(f'{label} {n} of {name}' for n in refs[:4])
+                continue
+        topics.append(part)
+    groups=[shared.search(c,part) for part in topics[:4]]
     out=[];seen=set()
     for rank in range(8):
         for group in groups:
@@ -369,7 +395,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 learned=knowledge.lookup(c,uid,focus)
             if not learned and not private_followup and payload.use_ollama and len(chat_topics(retrieval_query))==1:
                 saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
-    sources=private_image_sources if image_context else (retrieve(token,s['case_id'],payload.question,history) if case_context else (learned['sources'] if learned else public_sources))
+    sources=private_image_sources if image_context else (retrieve(token,s['case_id'],payload.question,history,identity=identity) if case_context else (learned['sources'] if learned else public_sources))
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False

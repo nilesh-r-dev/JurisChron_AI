@@ -16,6 +16,13 @@ FOLLOWUP = re.compile(r"^\s*(?:(?:i\s+)?(?:can'?t|cannot|don'?t|do not)\s+unders
 STOP=set("a an the and or is are was were this that these those it its in of for to on at by with as from my case document documents what which who when why how explain tell please happened happen day date timeline chronology generate make create simple words way language understand summary summarize summarise overview about information details detail give me can could should there did does do not".split())
 KEY = re.compile(r'\b(?:disput\w*|alleg\w*|claim\w*|pending|hearing|settlement|finding|award|invoice|payment|contract|agreement|inspect\w*|deliver\w*|trial|acceptance|evidence|petition\w*|respondent|order|judgment|filed|amount|loss|liability|Rs\.?|INR)\b',re.I)
 STATUS = re.compile(r'\b(?:remains pending|case is pending|next hearing|no final (?:finding|order|judgment)|no signed settlement|no final finding|no final acceptance|not an award|no final conclusion|case remains)\b',re.I)
+DISPUTE = re.compile(r"\b(?:disput\w*|deni\w*|contest\w*|contradict\w*|alleg\w*|opposes?|reject\w*)\b",re.I)
+MONEY = re.compile(r"(?:₹|\bINR\b|\bRs\.?\s*\d|\b(?:amount|loan|payment|invoice|compensation|damages|refund|interest)\b)",re.I)
+PROCEDURE = re.compile(r"\b(?:hearing|petition filed|filed|order|adjourn\w*|proceedings|listed|directions?|trial|judgment)\b",re.I)
+POSITION = re.compile(r"\b(?:petitioner|respondent|plaintiff|defendant|claimant|applicant|complainant)\b",re.I)
+ISSUE = re.compile(r"\b(?:subject|dispute|breach|claim|alleg\w*|contend\w*|issue|relief|contract|agreement)\b",re.I)
+EVIDENCE = re.compile(r"\b(?:receipt|exhibit|annexure|invoice|bank transaction|written reply|email|letter|documentary evidence|affidavit|inspection report)\b",re.I)
+
 SENTENCE = re.compile(r'(?<!Pvt\.)(?<!Ltd\.)(?<!Mr\.)(?<!Mrs\.)(?<!Dr\.)(?<!No\.)(?<!Rs\.)(?<=[.!?])\s+(?=[A-Z0-9])')
 
 def clean(text):
@@ -61,7 +68,7 @@ def terms(text):
 def trim(text, size=310):
     text=clean(text).strip(' :;')
     if len(text)<=size:return text
-    clipped=text[:size].rsplit(' ',1)[0]
+    clipped=text[:size].rsplit(' ',1)[0] or text[:size]
     return clipped.rstrip(' ,;:')+'…'
 
 def safe_md(text):
@@ -95,32 +102,24 @@ def parties(sources):
 def extract_events(sources):
     out=[]
     for i,source in enumerate(sources,1):
-        body=clean(source.get('content'))
-        # Explicit date-heading blocks (not every mention of a date in a sentence).
-        marks=[(a,b,d) for a,b,d in dates(body) if re.match(r'\s*:',body[b:])]
-        for n,(a,b,d) in enumerate(marks):
-            part=body[b:marks[n+1][0] if n+1<len(marks) else len(body)].lstrip(' :')
-            part=complete_text(part)
-            chunks=sentences(part)
-            # Prefer first complete sentence, retaining speaker/claim qualifiers.
-            if chunks:
-                first=chunks[0]
-                if len(first)<120 and len(chunks)>1 and len(first)+len(chunks[1])<=380:
-                    first+=' '+chunks[1]
-            else:first=part
-            if len(first)>=15:
-                out.append((d,i,trim(first,340),part))
-        # Other formats: cite full sentence containing an explicit date, no
-        # assumption that this is a court finding or actual occurrence.
-        if not marks:
-            for part in sentences(body):
-                found=dates(part)
-                if found and KEY.search(part):
-                    for _,_,d in found[:2]:
-                        out.append((d,i,trim(part,340),part))
+        raw=source.get('content','')
+        blocks=re.split(r'\n+|(?=\bParagraph \d+\b)',raw)
+        for block in blocks:
+            body=re.sub(r'^Paragraph \d+\s*','',clean(block),flags=re.I)
+            if not body:continue
+            marks=[(a,b,d) for a,b,d in dates(body) if re.match(r'\s*:',body[b:])]
+            for n,(a,b,d) in enumerate(marks):
+                part=body[b:marks[n+1][0] if n+1<len(marks) else len(body)].lstrip(' :')
+                if len(part)>=12:
+                    out.append((d,i,trim(part,340),part))
+            if not marks:
+                for part in sentences(body) or [body]:
+                    found=dates(part)
+                    if found and len(part)>=15 and (KEY.search(part) or PROCEDURE.search(part) or POSITION.search(part)):
+                        for _,_,d in found:
+                            out.append((d,i,trim(part,340),part))
     seen=set();result=[]
     for x in sorted(out,key=lambda e:(e[0],e[1])):
-        # Preserve distinct versions on the same date; remove only duplicates.
         k=(x[0],clean(x[2]).casefold())
         if k not in seen:
             seen.add(k);result.append(x)
@@ -129,12 +128,60 @@ def extract_events(sources):
 def candidates(sources):
     out=[];seen=set()
     for i,source in enumerate(sources,1):
-        for pos,part in enumerate(sentences(complete_text(source.get('content','')))):
-            k=part.casefold()
-            if k in seen or re.fullmatch(r'(?:page \d+ of \d+|testing only.*)',part,re.I):continue
-            seen.add(k)
-            out.append((i,pos,part))
+        raw=source.get('content','')
+        # Preserve paragraph/line boundaries; don't accidentally join unrelated
+        # assertions or discard unpunctuated OCR fields and document headings.
+        blocks=re.split(r'\n+|(?=\bParagraph \d+\b)',raw)
+        pos=0
+        for block in blocks:
+            block=re.sub(r'^Paragraph \d+\s*','',clean(block),flags=re.I)
+            if not block:continue
+            parts=sentences(block) or ([block] if len(block)>=12 else [])
+            for part in parts:
+                k=part.casefold()
+                if k in seen or re.fullmatch(r'(?:page \d+ of \d+|testing only.*)',part,re.I):continue
+                seen.add(k);out.append((i,pos,part));pos+=1
     return out
+
+def evidence_sections(sources, max_per_section=3):
+    """Categorized quotations; labels never imply a finding or resolved dispute.
+    Reserve status, financial figures and contradictory statements before
+    assigning more generic sections. Do not repeat a quote across headings."""
+    items=candidates(sources)
+    definitions=[
+        ('Main issue and background',ISSUE),
+        ('Parties and stated positions',POSITION),
+        ('Disputed or competing accounts',DISPUTE),
+        ('Amounts and financial records',MONEY),
+        ('Court proceedings and orders',PROCEDURE),
+        ('Evidence and documents mentioned',EVIDENCE),
+        ('Current position and next steps stated in records',STATUS),
+    ]
+    used=set(); selected={}
+    def importance(index,p):
+        if index==0:return 3 if re.match(r'(?:subject|issue|background)\s*:',p,re.I) else 0
+        if index==1:return 4 if re.match(r'(?:petitioner|respondent|plaintiff|defendant|claimant|applicant|complainant)\s*:',p,re.I) else 0
+        if index==3:return 4 if re.search(r'(?:₹|\bINR\s*|\bRs\.?\s*)\d',p,re.I) else 0
+        if index==6:return 4 if re.search(r'\b(?:pending|no final|next hearing)\b',p,re.I) else 0
+        return 0
+    for index in (6,3,2,0,1,4,5):
+        label,pattern=definitions[index]
+        matched=[(i,p) for i,_,p in items if pattern.search(p) and clean(p).casefold() not in used]
+        # Reserve explicit labels and numeric amounts, then choose distinct
+        # statements rather than generic repeated headers.
+        ranked=sorted(matched,key=lambda t:(-importance(index,t[1]),-min(len(t[1]),280),t[0]))
+        chosen=[]
+        for i,part in ranked:
+            key=clean(part).casefold()
+            if key in used:continue
+            # A generic financial topic is not itself a money record, nor
+            # should a subject header be classified as a competing account.
+            if index in (2,3) and re.match(r'(?:subject|issue|background)\s*:',part,re.I):continue
+            if index==3 and not importance(index,part) and DISPUTE.search(part):continue
+            used.add(key);chosen.append((i,part))
+            if len(chosen)>=max_per_section:break
+        if chosen:selected[index]=(label,chosen)
+    return [selected[n] for n in range(len(definitions)) if n in selected]
 
 def rank(items, query):
     keywords=terms(query)
@@ -147,7 +194,7 @@ def summarize(question,sources,focused=None):
     txt=question+' '+focus_q
     highlights=requested_dates(focus_q) or requested_dates(question)
     chronology=bool(TIMELINE.search(txt))
-    overview=bool(OVERVIEW.search(txt) or SIMPLE.search(question) or is_followup(question))
+    overview=bool(OVERVIEW.search(txt) or (is_followup(question) and focus_q==question))
     events=extract_events(sources)
     items=candidates(sources)
     lines=[]
@@ -196,31 +243,29 @@ def summarize(question,sources,focused=None):
             lines.append('No explicit dated event was identified in the retrieved passages.')
     elif overview and not highlights:
         lines.append('### Case summary')
-        # A concise evidence-based overview, rather than repeated full pages.
-        party=parties(sources)
-        if party:lines.append('- '+format_piece(party[1],party[0],350))
-        if events:
-            chosen=events
-            limit=5 if SIMPLE.search(question) or is_followup(question) else 7
-            if len(events)>limit:
-                # Show early and late events and the strongest disputed issues.
-                indexes={0,len(events)-1}
-                scored=sorted(range(1,len(events)-1),key=lambda n:(-len(KEY.findall(events[n][3])),n))
-                indexes.update(scored[:limit-2]);chosen=[events[n] for n in sorted(indexes)]
-            for d,i,short,full in chosen[:limit]:
-                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_piece(short,i))
+        simple=bool(SIMPLE.search(question))
+        sections=evidence_sections(sources,1 if simple else 2)
+        if sections:
+            for label,entries in sections:
+                lines.append('#### '+label)
+                lines.extend('- '+format_piece(p,i,460 if simple else 640) for i,p in entries)
         else:
             for i,_,p in rank(items,focus_q)[:5]:
-                lines.append('- '+format_piece(p,i))
-        state=next(((i,p) for i,_,p in reversed(items) if STATUS.search(p)),None)
-        if state:
-            lines.extend(['### Current position in the records','- '+format_piece(state[1],state[0],350)])
+                lines.append('- '+format_piece(p,i,420))
+        if events:
+            lines.append('#### Key dates')
+            limit=5 if simple else 10
+            chosen=events if len(events)<=limit else events[:limit-1]+events[-1:]
+            for d,i,short,full in chosen:
+                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_piece(short,i,360))
+        if not any(STATUS.search(p) for _,_,p in items):
+            lines.append('The retrieved material does not establish the final outcome or next hearing.')
     elif not highlights:
         keywords=terms(focus_q)
         matched=[p for p in rank(items,focus_q) if keywords&terms(p[2])]
         lines.append('### Relevant facts')
         if matched:
-            for i,_,p in matched[:5]:lines.append('- '+format_piece(p,i,380))
+            for i,_,p in matched[:8]:lines.append('- '+format_piece(p,i,520))
         else:
             lines.append('No retrieved sentence clearly answers that question. Try a more specific keyword or date.')
     lines.append('These points summarize only the retrieved documents; disputed statements are not court findings.')

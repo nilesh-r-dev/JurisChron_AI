@@ -82,7 +82,13 @@ def index_document(document_id:UUID,identity=Depends(verified_identity)):
 @router.post('/cases/{case_id}/search')
 def search(case_id:UUID,payload:SearchInput,identity=Depends(verified_identity)):
     if not payload.overview and not payload.question:raise HTTPException(422,'Enter a search question')
-    token,_,_=identity
-    result=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':payload.question,'p_overview':payload.overview})
-    if not isinstance(result,dict) or not isinstance(result.get('sources'),list):raise HTTPException(503,'Unexpected retrieval response')
-    return clean_response(result)
+    # Lazy import avoids the existing chat -> retrieval dependency cycle.
+    from backend.cloud_chat import db
+    from backend.cloud_quality import owned_case_records,select_sources,coverage
+    with db(identity) as c:
+        rows=owned_case_records(c,identity[1],case_id)
+        inventory=coverage(c,identity[1],case_id)
+    return clean_response({'sources':select_sources(rows,payload.question,payload.overview),
+        'documents_total':len(inventory),
+        'documents_indexed':sum(d['index_status'] in ('ready','partial') for d in inventory),
+        'documents_partial':sum(d['index_status']=='partial' for d in inventory)})

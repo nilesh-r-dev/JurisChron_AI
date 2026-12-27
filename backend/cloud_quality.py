@@ -1,0 +1,134 @@
+"""Bounded, deterministic private evidence ranking; no external inference."""
+import math
+import re
+from collections import Counter
+from backend import cloud_case_summary as cs
+
+MAX_ROWS = 1600
+MAX_SOURCES = 16
+
+# Concept expansion is only a ranking hint, never a source of legal findings.
+CONCEPTS = (
+    ('payment', 'payments', 'paid', 'pay', 'repayment', 'repaid', 'loan', 'amount', 'receipt', 'invoice', 'outstanding'),
+    ('dispute', 'disputed', 'disputes', 'denied', 'denies', 'contested', 'disagreed', 'allegation', 'alleged', 'claim', 'claims'),
+    ('hearing', 'hearings', 'listed', 'adjourned', 'proceedings', 'court', 'order', 'trial'),
+    ('contract', 'agreement', 'agreed', 'terms', 'obligation'),
+    ('petitioner', 'plaintiff', 'claimant', 'applicant', 'complainant'),
+    ('respondent', 'defendant', 'accused', 'opposite party'),
+    ('evidence', 'receipt', 'exhibit', 'documents', 'records', 'proof', 'annexure'),
+    ('status', 'pending', 'disposed', 'judgment', 'settlement', 'award', 'final'),
+)
+
+def tokens(value):
+    return set(re.findall(r'[^\W_]+', str(value or '').casefold()))
+
+def query_terms(question):
+    return cs.terms(question) - {'exactly','exact','really','detailed','more','happens','happened','records','full','complete','all','based','according'}
+
+def concepts(terms):
+    return set().union(*(set(g) for g in CONCEPTS if terms & set(g))) - terms
+
+def unique_rows(rows):
+    seen=set()
+    for r in rows:
+        key=(str(r.get('document_id')),r.get('chunk_no'),r.get('window_start',1))
+        if key not in seen and r.get('content'):
+            seen.add(key)
+            yield r
+
+def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
+    """Search all bounded case chunks, with IDF, date, sentence and source diversity.
+    For precise queries, require actual lexical/date evidence; aliases only boost.
+    """
+    rows=list(unique_rows(rows))[:MAX_ROWS]
+    if not rows:return []
+    terms=query_terms(question)
+    wanted=set(cs.requested_dates(question))
+    broad=overview or bool(cs.TIMELINE.search(question) or cs.OVERVIEW.search(question)) and not wanted
+    expanded=concepts(terms)
+    data=[]
+    for i,r in enumerate(rows):
+        body=r['content']
+        words=tokens(body)
+        names=tokens(r.get('filename'))
+        ds=set(cs.requested_dates(body))
+        data.append((i,r,words,names,ds))
+    df=Counter(w for _,_,words,names,_ in data for w in terms & (words|names))
+    weight={w:1+math.log((1+len(data))/(1+df[w])) for w in terms}
+    ranked=[]
+    for i,r,words,names,ds in data:
+        hit=terms & words
+        title_hit=terms & names
+        exact_dates=wanted & ds
+        if wanted and not exact_dates and not broad:
+            continue
+        if not broad and not wanted and not (hit or title_hit):
+            continue
+        # Generic one-word results lose to passages that cover multiple concepts
+        # together. Exact dates outrank all approximate matches.
+        local=max((len(terms & tokens(p)) for p in cs.sentences(r['content'])),default=len(hit))
+        score=sum(weight[w] for w in hit)+1.5*sum(weight[w] for w in title_hit)
+        score+=3*local+0.45*min(5,len(words & expanded))+30*len(exact_dates)
+        if broad:
+            score+=min(8,len(cs.KEY.findall(r['content'])))+min(5,len(ds))
+            if cs.STATUS.search(r['content']):score+=7
+            if cs.parties([r]):score+=7
+        ranked.append((score,i,r,words,ds))
+    ranked.sort(key=lambda x:(-x[0],x[1]))
+    if not ranked:return []
+    selected=[];docs=Counter();seen=set();covered=set()
+    def add(row):
+        _,i,r,words,ds=row
+        key=cs.clean(r['content']).casefold()
+        if i in seen or key in covered or len(selected)>=limit:return
+        selected.append(r);seen.add(i);covered.add(key);docs[str(r.get('document_id'))]+=1
+    # Cover the beginning and latest dated material, plus contrasting claims,
+    # rather than returning only the first page of every document.
+    if wanted:
+        for d in sorted(wanted):
+            match=next((x for x in ranked if d in x[4]),None)
+            if match:add(match)
+    if broad:
+        dated=[x for x in ranked if x[4]]
+        if dated:
+            add(min(dated,key=lambda x:min(x[4])))
+            add(max(dated,key=lambda x:max(x[4])))
+        for pat in (cs.STATUS,cs.DISPUTE,cs.MONEY,cs.PROCEDURE,cs.POSITION):
+            match=next((x for x in ranked if pat.search(x[2]['content'])),None)
+            if match:add(match)
+        for x in ranked:
+            if docs[str(x[2].get('document_id'))]==0:add(x)
+            if len(selected)>=min(limit,10):break
+    # Diversity penalty prevents repetitive adjacent passages from dominating.
+    while len(selected)<limit:
+        choices=[x for x in ranked if x[1] not in seen and cs.clean(x[2]['content']).casefold() not in covered]
+        if not choices:break
+        best=max(choices,key=lambda x:(x[0]-2*docs[str(x[2].get('document_id'))],-x[1]))
+        add(best)
+    return selected
+
+def owned_case_records(c,uid,case_id):
+    """Caller must have revalidated the active session. Scope both tables and
+    explicitly exclude any pending deletion and non-indexed documents."""
+    from fastapi import HTTPException
+    c.execute('SELECT 1 AS ok FROM jc_cloud.cases WHERE owner_id=%s AND id=%s',(uid,case_id))
+    if not c.fetchone():raise HTTPException(404,'Case not found')
+    c.execute("""SELECT d.id::text AS document_id,d.filename,p.chunk_no,p.page_no,
+        substring(p.content from w.pos for 3000) AS content,w.pos AS window_start
+        FROM jc_cloud.documents d JOIN jc_cloud.document_chunks p
+        ON p.owner_id=d.owner_id AND p.document_id=d.id
+        CROSS JOIN LATERAL generate_series(1,char_length(p.content),2600) AS w(pos)
+        WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending
+        AND d.index_status IN ('ready','partial')
+        ORDER BY p.chunk_no,d.created_at,d.id,w.pos LIMIT %s""",(uid,case_id,MAX_ROWS))
+    return [{**dict(r),'source_kind':'private_case',
+             'source_reference':(f"Page {r['page_no']}, " if r['page_no'] else '')+f"Passage {r['chunk_no']+1}"+(f" · excerpt offset {r['window_start']}" if r.get('window_start',1)>1 else '')}
+            for r in c.fetchall()]
+
+def coverage(c,uid,case_id):
+    c.execute("""SELECT filename,index_status,count(p.chunk_no)::int AS chunks
+        FROM jc_cloud.documents d LEFT JOIN jc_cloud.document_chunks p
+          ON p.owner_id=d.owner_id AND p.document_id=d.id
+        WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending
+        GROUP BY d.id,d.filename,d.index_status ORDER BY d.filename,d.id""",(uid,case_id))
+    return [dict(r) for r in c.fetchall()]

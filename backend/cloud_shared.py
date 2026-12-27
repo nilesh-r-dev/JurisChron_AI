@@ -176,7 +176,7 @@ def search(c,question,mode='all'):
         if acts and mode!='judgment':
             sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
             params.append([a.lower()+'.pdf' for a in acts])
-        sql+=" ORDER BY ts_rank_cd(k.search_vector,plainto_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 8"
+        sql+=" ORDER BY ts_rank_cd(k.search_vector,plainto_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 24"
         params.append(' '.join(terms))
     c.execute(sql,tuple(params))
     rows=c.fetchall()
@@ -208,10 +208,29 @@ def search(c,question,mode='all'):
         if acts and mode!='judgment':
             sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
             params.append([a.lower()+'.pdf' for a in acts])
-        sql+=" ORDER BY (SELECT count(*) FROM unnest(%s::text[]) q(term) WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) DESC,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 6"
+        sql+=" ORDER BY (SELECT count(*) FROM unnest(%s::text[]) q(term) WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) DESC,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 24"
         params.extend([terms,joined])
         c.execute(sql,tuple(params))
         rows=c.fetchall()
+    # Re-rank the broad lexical candidate set using proximity/coverage,
+    # then diversify documents. Exact statutory identities keep their order.
+    if not ref and not mapped and not overview and terms:
+        q=set(terms)
+        def relevance(r):
+            content=r['content']
+            # words() intentionally caps query terms at 12; use unbounded
+            # tokenization for passage scoring, not its query parser.
+            tok=set(re.findall(r'[^\W_]+',content.casefold()))
+            title=set(re.findall(r'[^\W_]+',r['filename'].casefold()))
+            local=max((len(q & set(re.findall(r'[^\W_]+',p.casefold()))) for p in sentences(content)),default=0)
+            return 3*len(q & tok)+2*local+2*len(q & title)
+        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url'])]
+        counts={};ranked=[]
+        while remaining and len(ranked)<8:
+            best=max(remaining,key=lambda x:(x[2]-1.5*counts.get(x[1]['source_id'],0),-x[0]))
+            remaining.remove(best);r=best[1];ranked.append(r)
+            counts[r['source_id']]=counts.get(r['source_id'],0)+1
+        rows=ranked
     out=[]
     for row in rows:
         r=dict(row)

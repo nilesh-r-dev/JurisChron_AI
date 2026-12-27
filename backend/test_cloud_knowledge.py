@@ -22,7 +22,7 @@ class KnowledgeTests(unittest.TestCase):
         got=k.lookup(c,A,'What is a lattice?')
         self.assertEqual(got['answer'],LESSON['studio_metadata']['answer'])
         self.assertEqual(got['sources'][0]['source_kind'],'private_learning')
-        self.assertIn('created_by=%s',c.calls[1][0])
+        self.assertIn('s.created_by=n.uid',c.calls[1][0])
         self.assertEqual(c.calls[1][1],(A,'what is a lattice'))
     def test_owner_pdf_index_local(self):
         c=Cursor([{'ok':1},None,[DOC]])
