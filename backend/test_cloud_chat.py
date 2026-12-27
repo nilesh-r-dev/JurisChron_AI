@@ -81,7 +81,70 @@ class ChatTest(unittest.TestCase):
         self.assertTrue(insertion[5].startswith('running:'))
         query,args=finish.calls[0]
         self.assertIn('WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s',query)
-        self.assertEqual(args[2:6],(A,UUID(ID),ID,insertion[5]))
+        self.assertEqual(args[3:7],(A,UUID(ID),ID,insertion[5]))
+
+    def test_legal_question_without_sources_uses_hosted_model(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        saved={'id':UUID(ID),'seq':1,'question':'What is cheque bounce?','answer':'','status':'running:fixture','sources':[]}
+        generated='A cheque bounce means a bank does not honour a cheque.'
+        expected='**'+chat.GENERAL_INFORMATION_HEADING+'**\n\n'+generated
+        completed={**saved,'status':'draft','answer':expected}
+        first=Cursor([session,[],None])
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},{'n':0},saved])
+        finish=Cursor([completed])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation),fake_db(finish)]), \
+                patch.object(chat.shared,'search',return_value=[]), \
+                patch.object(chat.qwen,'generate',return_value=generated) as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':saved['question'],'use_ollama':True})
+        self.assertEqual(result.status_code,201)
+        self.assertEqual(result.json()['answer'],expected)
+        self.assertEqual(result.json()['sources'],[])
+        generate.assert_called_once_with(saved['question'],[],[],False,False)
+        self.assertEqual(finish.calls[0][1][:3],('draft',expected,'[]'))
+
+    def test_multi_topic_public_search_and_hybrid_response(self):
+        article={'source_kind':'public_law','source_id':'constitution','chunk_no':1,'source_reference':'Article 191','filename':'Constitution','content':'Synthetic article fixture'}
+        traffic={'source_kind':'public_law','source_id':'motor','chunk_no':2,'source_reference':'Section 119','filename':'Motor Vehicles Act','content':'Synthetic traffic fixture'}
+        question='What is Article 191? What are traffic rules? What is cheque bounce?'
+        with patch.object(chat.shared,'search',side_effect=[[article],[traffic],[]]) as search:
+            self.assertEqual(chat.public_chat_sources(None,question),[article,traffic])
+        self.assertEqual([x.args[1] for x in search.call_args_list],['What is Article 191?','What are traffic rules?','What is cheque bounce?'])
+        mixed='Article: fixture [S1]. Traffic: fixture [S2].\n\n### '+chat.GENERAL_INFORMATION_HEADING+'\n\nCheque bounce explanation.'
+        self.assertEqual(chat.hosted_checked_answer(mixed,[article,traffic],question,True),('draft',mixed,[article,traffic]))
+        general='### '+chat.GENERAL_INFORMATION_HEADING+'\n\nAn explanation.'
+        self.assertEqual(chat.hosted_checked_answer(general,[article],question,True),('draft',general,[]))
+        self.assertEqual(chat.hosted_checked_answer('Fabricated [S9]',[article],question,True)[0],'retrieved')
+        self.assertEqual(chat.hosted_checked_answer('Fabricated [S1]',[],question,True)[0],'unavailable')
+
+    def test_missing_case_sources_do_not_trigger_hosted_or_model(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':UUID(ID),'title':'New conversation'}
+        saved={'id':UUID(ID),'seq':1,'question':'Summarize my case','answer':'No matching case source','status':'not_found','sources':[]}
+        first=Cursor([session,[]])
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
+                patch.object(chat,'retrieve',return_value=[]),patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Summarize my case','use_ollama':True})
+        self.assertEqual(result.status_code,201)
+        generate.assert_not_called()
+        inserted=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+        self.assertEqual(inserted[5],'not_found')
+
+    def test_search_sources_only_never_calls_groq(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        saved={'id':UUID(ID),'seq':1,'question':'What is cheque bounce?','answer':'No source','status':'not_found','sources':[]}
+        first=Cursor([session,[],None])
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
+                patch.object(chat.shared,'search',return_value=[]),patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':saved['question'],'use_ollama':False})
+        self.assertEqual(result.status_code,201)
+        generate.assert_not_called()
 
     def test_hosted_private_case_blocked_even_with_stale_flag(self):
         self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
