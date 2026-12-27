@@ -122,3 +122,13 @@ test('public citations are concise without changing quoted text or stored locato
  assert.equal(research.sources[0].source_reference,source.source_reference)
  assert.equal(cleanPublicAnswer('### General information (not verified against the library)\n\nText'), '### General information (not source-verified)\n\nText')
 })
+
+test('document rename and deletion use explicit authenticated owner endpoints',async()=>{
+ const calls=[];const api=originalAdapter(async(path,opts)=>{calls.push([path,opts]);return {id,deleted:true}})
+ await api('/cloud-document/'+id,'PATCH',{filename:'Updated.pdf',owner_id:'ignored'})
+ await api('/cloud-document/'+id,'DELETE',{case_id:'ignored'})
+ assert.deepEqual(calls[0],['/api/member/documents/'+id,{method:'PATCH',json:{filename:'Updated.pdf'}}])
+ assert.deepEqual(calls[1],['/api/member/documents/'+id,{method:'DELETE'}])
+ await assert.rejects(()=>api('/cloud-document/not-a-uuid','DELETE'))
+ assert.equal(calls.length,2)
+})

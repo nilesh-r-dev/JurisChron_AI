@@ -119,6 +119,8 @@ export function originalAdapter(api){
     if((m=clean.match(/^\/timeline\/([a-f0-9-]+)$/i))&&method==='GET')return req('/workspace/cases/'+idPath(m[1])+'/timeline')
     if((m=clean.match(/^\/cloud-documents\/([a-f0-9-]+)$/i))&&method==='GET')return req('/cases/'+idPath(m[1])+'/documents')
     if((m=clean.match(/^\/cloud-upload\/([a-f0-9-]+)$/i))&&method==='POST')return upload(m[1],data)
+    if((m=clean.match(/^\/cloud-document\/([a-f0-9-]+)$/i))&&['PATCH','DELETE'].includes(method))
+      return req('/documents/'+idPath(m[1]),method,method==='PATCH'?{filename:data.filename}:undefined)
     if((m=clean.match(/^\/cloud-index\/([a-f0-9-]+)$/i))&&method==='POST')return req('/documents/'+idPath(m[1])+'/index','POST')
     if((m=clean.match(/^\/cloud-download\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/documents/'+idPath(m[1])+'/download',data?.filename||'document')
     if((m=clean.match(/^\/cloud-report\/([a-f0-9-]+)$/i))&&method==='GET')return downloadBlob(api,root+'/workspace/cases/'+idPath(m[1])+'/report','jurischron-case-report.pdf')

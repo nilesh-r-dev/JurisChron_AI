@@ -146,6 +146,7 @@ async def upload_document(case_id:UUID,request:Request,filename:str=Query(min_le
 def download(document_id:UUID,identity=Depends(verified_identity)):
     token,uid,_=identity
     info=validate_metadata(rpc('jc_get_document',token,{'p_document_id':str(document_id)}),uid)
+    if info.get('deletion_pending'): raise HTTPException(409,'Deletion is pending')
     if not info.get('uploaded'): raise HTTPException(404,'Document is not uploaded')
     data=storage_request(token,info['storage_path'])
     if len(data)!=info.get('size_bytes') or hashlib.sha256(data).hexdigest()!=info.get('sha256'):

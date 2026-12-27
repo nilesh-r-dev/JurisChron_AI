@@ -63,6 +63,7 @@ def index_document(document_id:UUID,identity=Depends(verified_identity)):
     sid=verified_session_id(token,uid)
     doc_id=str(document_id)
     info=validate_metadata(rpc('jc_get_document',token,{'p_document_id':doc_id}),uid)
+    if info.get('deletion_pending'):raise HTTPException(409,'Deletion is pending')
     if not info.get('uploaded'):raise HTTPException(404,'Document is not uploaded')
     # Avoid repeated expensive work if this immutable document is already indexed.
     records=rpc('jc_list_documents',token,{'p_case_id':info['case_id']})

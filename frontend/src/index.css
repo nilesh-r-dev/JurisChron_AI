@@ -1099,3 +1099,13 @@ select {
 .ai-privacy-control summary{width:max-content;max-width:100%;cursor:pointer}
 .ai-privacy-control summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
 .ai-privacy-text{line-height:1.5;margin:6px 0;color:var(--muted);font-size:13px;text-align:left}
+
+/* Case document controls reuse the workspace's existing theme and buttons. */
+.case-library-doc-manager{margin:20px 0 0;max-height:none;overflow:visible}
+.jc-document-row{flex-wrap:wrap;gap:10px}
+.jc-document-name{flex:1;min-width:170px;overflow-wrap:anywhere}
+.jc-document-name small{display:block;margin-top:5px;color:var(--muted)}
+.jc-document-buttons,.jc-document-edit{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.jc-document-buttons button{white-space:nowrap}
+.jc-document-edit input{min-width:0;flex:1;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:inherit;font:inherit}
+.jc-document-delete{color:var(--danger)}

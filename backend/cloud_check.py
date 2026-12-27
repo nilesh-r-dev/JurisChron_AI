@@ -13,6 +13,8 @@ from backend.cloud_auth import router as auth_router, config as auth_config
 from backend.cloud_workspace_schema import migrate_workspace, verify_workspace
 from backend.cloud_workspace import router as workspace_router
 from backend.cloud_retrieval_schema import migrate_retrieval,verify_retrieval
+from backend.cloud_documents_schema import migrate_documents,verify_documents
+from backend.cloud_document_actions import router as document_actions_router
 from backend.cloud_retrieval import router as retrieval_router
 from backend.cloud_chat import router as chat_router, worker_router, worker_configured
 from backend import cloud_qwen as qwen
@@ -35,7 +37,8 @@ def ping_database():
             verify_schema(cur, checksum)
             verify_auth_schema(cur, migration_data_v2()[1], workspace=True)
             verify_workspace(cur)
-            return verify_retrieval(cur)
+            verify_retrieval(cur)
+            return verify_documents(cur)
 
 
 def failure_category(exc):
@@ -78,6 +81,7 @@ async def lifespan(_app):
         await asyncio.to_thread(migrate_auth)
         await asyncio.to_thread(migrate_workspace)
         await asyncio.to_thread(migrate_retrieval)
+        await asyncio.to_thread(migrate_documents)
     except Exception as exc:
         category = failure_category(exc)
         state = getattr(exc, "sqlstate", None)
@@ -96,6 +100,7 @@ app = FastAPI(title="JurisChron cloud schema", docs_url=None,
 app.include_router(auth_router)
 app.include_router(workspace_router)
 app.include_router(retrieval_router)
+app.include_router(document_actions_router)
 app.include_router(chat_router)
 app.include_router(worker_router)
 app.include_router(original_router)
@@ -135,7 +140,7 @@ def readiness():
         {"database": "connected" if ok else "unavailable",
          "stage": "private-document-chat",
          "schema": "ready" if ok else "unavailable",
-         "schema_version": 5 if ok else None,
+         "schema_version": 7 if ok else None,
          "auth_configured": bool(auth_config()),
          "document_storage_ready": bool(ok and auth_config()),
          "document_retrieval_ready": bool(ok and auth_config()),

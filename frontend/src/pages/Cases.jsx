@@ -1,5 +1,5 @@
 import { useMemberWorkspace } from "../hooks/useWorkspaceApi";
-import { MemberCaseActions } from "../components/MemberCaseActions";
+import { MemberCaseActions, MemberDocumentManager } from "../components/MemberCaseActions";
 import { useRef } from "react";
 import { FileText, ArrowRight, Upload } from "lucide-react";
 
@@ -22,7 +22,7 @@ export default function Cases({ ui }) {
           type="file"
           multiple
           hidden
-          accept={ui.cloud?".pdf,.docx,.txt":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
+          accept={ui.cloud?".pdf,.docx,.txt,.jpg,.jpeg,.png,.webp":member?".pdf,.docx,.txt,.md,.csv":'.pdf,.docx,.txt,.jpg,.jpeg,.png'}
           onChange={event => {
             const files = Array.from(event.target.files);
             event.target.value = "";
@@ -46,6 +46,8 @@ export default function Cases({ ui }) {
       )}
 
       {!ui.cases.length && <p>No saved cases found.</p>}
+
+      {ui.cloud && <MemberDocumentManager ui={ui} caseLibrary />}
 
       <div className="case-grid">
 
