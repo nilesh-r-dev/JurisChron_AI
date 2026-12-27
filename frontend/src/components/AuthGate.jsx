@@ -4,6 +4,7 @@ import './AuthGate.css';
 // JURISCHRON_MEMBER_WORKSPACE_V1
 
 const AuthContext = createContext(null);
+export function useWorkspaceAccountActions(){return useContext(AuthContext);}
 export function useWorkspaceAccount(){return useContext(AuthContext)?.user||null;}
 const ORIGIN = window.location.origin;
 // JC_NETWORK_ORIGIN_V1
