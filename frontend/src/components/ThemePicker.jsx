@@ -1,72 +1,35 @@
 import { Check } from "lucide-react";
+import { useId } from "react";
 import { useTheme, THEMES } from "../hooks/useTheme";
 
 export default function ThemePicker() {
-
   const { theme, setTheme } = useTheme();
+  const name = useId();
 
   return (
-
-    <div className="theme-picker">
-
+    <fieldset className="jc-theme-list" aria-label="App theme">
       {THEMES.map(item => (
-
-        <button
-
-          key={item.id}
-
-          type="button"
-
-          className={
-            "theme-card " +
-            (theme === item.id ? "theme-selected" : "")
-          }
-
-          aria-pressed={theme === item.id}
-
-          onClick={() => setTheme(item.id)}
-
-        >
-
-          <div
-            className="theme-preview"
-            style={{ background: item.bg }}
-          >
-
-            <div
-              className="theme-preview-side"
-              style={{ background: item.accent }}
-            />
-
-            <div className="theme-preview-main">
-
-              <span
-                className="theme-preview-message"
-                style={{ background: item.panel }}
-              />
-
-              <span
-                className="theme-preview-input"
-                style={{ background: item.panel }}
-              />
-
-            </div>
-
-          </div>
-
-          <div className="theme-name">
-
-            {item.name}
-
+        <label key={item.id} className="jc-theme-option">
+          <input
+            type="radio"
+            name={name}
+            value={item.id}
+            checked={theme === item.id}
+            onChange={() => setTheme(item.id)}
+          />
+          <span className="jc-theme-swatch" style={{ background: item.bg, borderColor: item.accent }} aria-hidden="true">
+            <span style={{ background: item.accent }} />
+            <span style={{ background: item.panel }} />
+          </span>
+          <span className="jc-settings-copy">
+            <strong>{item.name}</strong>
+            <small>{item.dark ? "Dark theme" : "Light theme"}</small>
+          </span>
+          <span className="jc-theme-check" aria-hidden="true">
             {theme === item.id && <Check size={16} />}
-
-          </div>
-
-        </button>
-
+          </span>
+        </label>
       ))}
-
-    </div>
-
+    </fieldset>
   );
 }
