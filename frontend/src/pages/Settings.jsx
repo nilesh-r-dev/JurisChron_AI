@@ -2,7 +2,6 @@ import { Check, ChevronRight, LogOut, UserRound } from "lucide-react";
 import ThemePicker from "../components/ThemePicker";
 import { useWorkspaceAccountActions } from "../components/AuthGate";
 import "./Settings.css";
-import { AiPrivacyText } from "../components/AiPrivacy";
 import { useState } from "react";
 import Markdown from "../components/WorkspaceMarkdown";
 import remarkGfm from "remark-gfm";
@@ -93,14 +92,10 @@ export default function Settings({ ui }) {
             <ChevronRight className="jc-settings-chevron" size={18} aria-hidden="true" />
           </button>
         </div>
-        {ui.cloud && <details className="jc-settings-note">
-          <summary>AI data handling</summary>
-          <AiPrivacyText provider={ui.aiProvider} privateAllowed={ui.privateAiAllowed} />
-          {ui.aiProvider === "groq" && ui.privateAiAllowed && <label className="jc-settings-consent">
-            <input type="checkbox" checked={ui.privateAiConsent === true} onChange={e => ui.changePrivateAiConsent(e.target.checked)} />
-            <span>Allow AI processing of relevant case excerpts and recent conversation</span>
-          </label>}
-        </details>}
+        {ui.cloud && ui.aiProvider === "groq" && ui.privateAiAllowed && <label className="jc-settings-consent" style={{ marginTop: 14 }}>
+          <input type="checkbox" checked={ui.privateAiConsent === true} onChange={e => ui.changePrivateAiConsent(e.target.checked)} />
+          <span>Allow Groq to process relevant case excerpts and recent conversation</span>
+        </label>}
       </div>}
 
       <div className="dashboard-panel jc-settings-panel">
