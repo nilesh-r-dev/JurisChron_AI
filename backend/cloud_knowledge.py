@@ -20,7 +20,7 @@ def owner(c,uid):
     c.execute('SELECT 1 AS ok FROM jc_cloud.workspace_admins WHERE user_id=%s',(uid,))
     return c.fetchone() is not None
 
-def lookup(c,uid,question,*,owner_verified=False):
+def lookup(c,uid,question,*,owner_verified=False,allow_documents=True):
     if not owner_verified and not owner(c,uid):
         return None
     c.execute("""WITH q AS (SELECT %s::uuid AS uid,%s::text AS question_key),
@@ -41,6 +41,8 @@ def lookup(c,uid,question,*,owner_verified=False):
                 'sources':[{'source_kind':'private_learning','filename':m['question'],
                             'source_id':str(lesson['id']),'chunk_no':0,
                             'source_reference':'Saved teaching entry','content':m['answer'][:3000]}]}
+    if not allow_documents:
+        return None
     terms=words(question)[:16]
     if not terms or (len(terms)==1 and len(terms[0])<4):
         return None
@@ -64,7 +66,7 @@ def lookup(c,uid,question,*,owner_verified=False):
     for r in rows:
         candidates=sentences(complete_text(r['text']))
         ranked=sorted(candidates,key=lambda p:(-len(required & set(words(p))),-min(len(p),350))) 
-        good=[p for p in ranked if required & set(words(p))]
+        good=[p for p in ranked if required <= set(words(p)) and not re.match(r'^(?:APPENDIX|CONTENTS|THE CONSTITUTION OF INDIA|(?:PDF )?PAGE)\b',clean(p),re.I) and len(words(p))>=5]
         if not good:continue
         # A source chunk must support all requested search terms before it
         # becomes a local answer. Do not infer facts absent from the text.
@@ -73,15 +75,15 @@ def lookup(c,uid,question,*,owner_verified=False):
         source={'source_kind':'private_learning','source_id':str(r['id']),
                 'filename':r['title'],'source_reference':r['locator'],'content':r['text'],'chunk_no':r['chunk_no']}
         chosen=[]
-        for p in good[:2]:
-            p=clean(p)
+        for p in good[:1]:
+            p=re.sub(r'[\uf000-\uf8ff]+','',clean(p)).strip()
             if p.casefold() not in seen:
                 seen.add(p.casefold());chosen.append('- '+safe_md(trim(p,650))+f' [S{i}]')
         if not chosen:continue
         sources.append(source);pieces.extend(chosen)
         if len(sources)>=3:break
     if not sources:return None
-    return {'answer':'### From your saved knowledge\n\n'+'\n\n'.join(pieces),'sources':sources}
+    return {'answer':'### Relevant passages from your notes\n\n'+'\n\n'.join(pieces),'sources':sources}
 
 def reusable(c,uid,question,current_sources,legal=False):
     """Reuse recent explicitly liked exact questions, including public-source

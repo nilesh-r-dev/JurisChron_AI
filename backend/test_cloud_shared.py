@@ -108,7 +108,52 @@ class SharedTests(unittest.TestCase):
         self.assertIn("numnode",statement)
         self.assertEqual(args[2],3)
         c=Cursor();shared.search(c,'Article 999')
-        self.assertEqual(len(c.calls),1)
+        self.assertEqual(len(c.calls),2)
+        self.assertIn('k.content ~*',c.calls[-1][0])
+        self.assertEqual(c.calls[-1][1][0],'Constitution.pdf')
+    def test_unlabelled_article_370_uses_main_text_and_operative_declaration(self):
+        original=dict(row(),chunk_no=261,source_reference='PDF page 262',content=(
+            '231 THE CONSTITUTION OF INDIA\n(Part XXI. Temporary provisions)\n\uf02a\uf02a1[370. Temporary provisions with respect to the State of Jammu and Kashmir.—(1) Notwithstanding anything in this Constitution, Parliament may exercise specified powers.\n371. A separate article.'))
+        contents=dict(row(),chunk_no=27,source_reference='PDF page 28',content='ARTICLES\nContents\n370. Temporary provisions with respect to the State of Jammu and Kashmir — shall not contain the operative rule.')
+        unrelated=dict(row(),chunk_no=401,source_reference='PDF page 402',content='APPENDIX III\n“370. An appendix quotation shall not be treated as an original article.”')
+        declaration=dict(row(),chunk_no=401,source_reference='PDF page 402',content=(
+            'APPENDIX III\nDECLARATION UNDER ARTICLE 370(3) OF THE CONSTITUTION\nC.O. 273\n'
+            'In exercise of the powers conferred by clause (3) of article 370, as from the 6th August, 2019, all clauses of the said article 370 shall cease to be operative except the following. '
+            'All provisions of this Constitution, as amended from time to time, without any modifications or exceptions, shall apply to the State of Jammu and Kashmir.'))
+        class Unlabelled(Cursor):
+            def fetchall(self):return {1:[],2:[contents,original,unrelated],3:[declaration]}[len(self.calls)]
+        c=Unlabelled()
+        sources=shared.search(c,'What is article 370')
+        self.assertEqual([x['chunk_no'] for x in sources],[261,401])
+        self.assertEqual(sources[0]['source_reference'],'Article 370 · PDF page 262')
+        self.assertNotIn('231 THE CONSTITUTION',sources[0]['content'])
+        self.assertNotIn('371. A separate article',sources[0]['content'])
+        self.assertIn('Declaration C.O. 273',sources[1]['source_reference'])
+        for sql,args in c.calls:
+            self.assertIn("s.status='published'",sql)
+            self.assertIn("workspace_admins",sql)
+            self.assertIn("public_index",sql)
+        result=shared.chat_answer('What is article 370',sources)
+        self.assertIn('6 August 2019',result)
+        self.assertIn('special constitutional arrangement',result)
+        self.assertIn('[S1]',result)
+        self.assertIn('[S2]',result)
+        self.assertNotIn('APPENDIX',result)
+        self.assertNotIn('PDF page',result)
+
+    def test_unlabelled_provision_rejects_other_number_contents_and_unrelated_mentions(self):
+        rows=[dict(row(),source_reference='PDF page 11',content='Contents\n21. Provision shall be read with all other laws. '+('fixture '*40)),
+              dict(row(),source_reference='PDF page 12',content='121. Another provision shall apply in synthetic conditions. '+('fixture '*40)),
+              dict(row(),source_reference='PDF page 13',content='Article 21 is mentioned but this shall not be the provision. '+('fixture '*40))]
+        self.assertEqual(shared.unlabelled_provision(Cursor(rows),'Constitution','21'),[])
+    def test_chat_source_fallback_is_bounded_and_cited(self):
+        sources=[dict(row(),source_kind='public_law',content=('THE CONSTITUTION OF INDIA\n'+('A synthetic provision shall apply to all eligible parties. '*40))) for _ in range(8)]
+        result=shared.chat_answer('Article 191',sources)
+        self.assertIn('Key source points',result)
+        self.assertNotIn('THE CONSTITUTION OF INDIA',result)
+        self.assertNotIn('PDF page',result)
+        self.assertNotIn('[S4]',result)
+        self.assertLess(len(result),1600)
     def test_fallback(self):
         c=Cursor([row()])
         a=shared.answer('Article 191',shared.search(c,'Article 191'))

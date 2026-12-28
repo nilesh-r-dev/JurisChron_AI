@@ -137,6 +137,66 @@ def clip(body,terms,exact=False):
     at=max(0,min(hits)-250) if hits else 0
     return ('…' if at else '')+body[at:at+1800]+('…' if at+1800<len(body) else '')
 
+def unlabelled_provision(c,act,number):
+    """Recover a missing locator only from the same approved statute's page text.
+
+    PDF extractors sometimes prefix a provision with footnote markers. Match
+    an actual line-start heading, not a mention elsewhere, and reject contents
+    pages and appendices. No public/private scope or stored data changes.
+    """
+    prefix=r'^[ \t]*(?:[*†‡§\uf000-\uf8ff]+[ \t]*)?(?:[0-9]{1,2}\[[ \t]*)?'
+    heading=re.compile(prefix+re.escape(number)+r'\.[ \t]+',re.I|re.M)
+    sql_pattern=r'(?n)^[[:blank:]]*[[:punct:]†‡]*(?:[0-9]{1,2}\[)?[[:blank:]]*'+re.escape(number)+r'\.[[:blank:]]+'
+    c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+        AND lower(s.studio_metadata->>'legacy_id')=lower(%s)
+        AND k.locator LIKE 'PDF page %%' AND k.content ~* %s
+        ORDER BY k.chunk_no LIMIT 16""",(act+'.pdf',sql_pattern))
+    result=[]
+    for row in c.fetchall():
+        text=row['content']
+        if re.search(r'^\s*(?:ARTICLES\s+)?CONTENTS\b|^\s*[A-Z ]*APPENDIX\s+[IVX]+\b',text[:480],re.I|re.M):
+            continue
+        m=heading.search(text)
+        if not m:continue
+        body=number+'. '+text[m.end():]
+        # End at the next independently numbered provision, not a paragraph
+        # or short footnote numbered 1, 2, etc.
+        base=re.match(r'(\d+)',number)
+        if base:
+            n=int(base.group(1))
+            next_heading=re.search(prefix+r'(?:'+str(n)+r'[A-Z]{1,3}|'+str(n+1)+r'[A-Z]{0,3})\.[ \t]+',body[1:],re.I|re.M)
+            if next_heading:
+                # Do not mistake an alphanumeric child of the requested
+                # number for the requested article (e.g. 21A vs 21).
+                body=body[:next_heading.start()+1]
+        if len(body)<105 or not re.search(r'\b(?:shall|may|means|must|entitled|notwithstanding|where|whoever|every|provided|no person|is hereby)\b',body,re.I):
+            continue
+        page=re.fullmatch(r'PDF page (\d+)',row['source_reference'] or '')
+        if not page:continue
+        result.append(dict(row,content=body,source_reference=('Article ' if act=='Constitution' else 'Section ')+number+' · PDF page '+page.group(1)))
+        if len(result)>=3:break
+    return result
+
+def article_370_declaration(c):
+    """Bring the 2019 operative declaration alongside the original provision."""
+    c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+        AND lower(s.studio_metadata->>'legacy_id')='constitution.pdf'
+        AND k.locator LIKE 'PDF page %%'
+        AND k.content ~* %s AND k.content ~* %s
+        ORDER BY k.chunk_no LIMIT 2""",
+        (r'DECLARATION[[:space:]]+UNDER[[:space:]]+ARTICLE[[:space:]]+370',
+         r'C[.]O[.][[:space:]]*273'))
+    result=[]
+    for row in c.fetchall():
+        text=row['content']
+        start=re.search(r'In exercise of the powers conferred by clause\s*\(3\)\s*of article 370',text,re.I)
+        page=re.fullmatch(r'PDF page (\d+)',row['source_reference'] or '')
+        if not start or not page:continue
+        body=text[start.start():]
+        if not re.search(r'all clauses of the said article 370 shall cease to be operative',re.sub(r'\s+',' ',body),re.I):continue
+        result.append(dict(row,content=body,source_reference='Article 370 — Declaration C.O. 273 · PDF page '+page.group(1)))
+    return result[:1]
+
 def search(c,question,mode='all'):
     """Return source dictionaries with public source identity, not document IDs."""
     ref=exact_ref(question) if mode!='judgment' else None
@@ -187,6 +247,12 @@ def search(c,question,mode='all'):
             AND k.locator='PDF page 28' AND k.content ~ %s ORDER BY k.chunk_no LIMIT 1""",
             (r'(?in)^[[:space:]]*138[.][[:space:]]+Dishonour of cheque',))
         rows=c.fetchall()
+    if not rows and ref and not ni138:
+        rows=unlabelled_provision(c,*ref)
+    # The original text alone is misleading for Article 370. Include the
+    # operative declaration from this same approved official source.
+    if ref==('Constitution','370'):
+        rows=list(rows)+article_370_declaration(c)
     # Match inflections and alternative phrasings only if the exact query found
     # nothing. Require at least two terms and a majority of meaningful terms;
     # never invent a match to a missing exact Act/section.
@@ -262,6 +328,21 @@ def answer(question,sources):
     if not sources:
         if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
         return 'No reliable matching legal source was found. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
+    if exact_ref(question)==('Constitution','370'):
+        normalized=[re.sub(r'\s+',' ',s.get('content','')) for s in sources]
+        original=next((i for i,t in enumerate(normalized,1) if re.search(r'Temporary provisions with respect to the State of Jammu and Kashmir',t,re.I)),None)
+        operative_matches=[i for i,t in enumerate(normalized,1)
+                        if re.search(r'6th August,\s*2019',t,re.I)
+                        and re.search(r'all clauses of (?:the )?said article 370 shall cease to be operative',t,re.I)
+                        and re.search(r'All provisions of this Constitution, as amended from time to time, without any modifications or exceptions, shall apply to the State of Jammu and Kashmir',t,re.I)]
+        operative=next((i for i in operative_matches if 'Declaration C.O. 273' in (sources[i-1].get('source_reference') or '')),None) or next(iter(operative_matches),None)
+        if original and operative:
+            return (f"**Article 370** was a temporary provision of the Indian Constitution that gave Jammu and Kashmir a special constitutional arrangement. [S{original}]\n\n"
+                    "### What did it do?\n\n" +
+                    (f"- It governed how the Constitution and laws made by Parliament applied to Jammu and Kashmir, originally limiting Parliament's legislative powers for the state. [S{original}]\n\n" if re.search(r"power of Parliament to make laws for the said State shall be limited to",normalized[original-1],re.I) else f"- It governed the constitutional arrangement for Jammu and Kashmir. [S{original}]\n\n") +
+                    "### What changed in 2019?\n\n"
+                    f"- From 6 August 2019, the earlier clauses ceased to operate, except for the replacement wording applying all provisions of the Indian Constitution without modifications or exceptions to Jammu and Kashmir. [S{operative}]\n\n"
+                    f"**In simple words:** Article 370 originally provided a special constitutional arrangement. The 2019 declaration ended that arrangement and made the full Constitution applicable. [S{operative}]")
     if overview_act(question)=='IPC':
         ipc=next((i for i,s in enumerate(sources,1) if s.get('filename','').casefold()=='indian penal code' and s.get('source_reference')=='PDF page 1' and re.search(r'Indian Penal Code',s.get('content',''),re.I)),None)
         bns=next((i for i,s in enumerate(sources,1) if 'bharatiya nyaya sanhita' in s.get('filename','').casefold() and (s.get('source_reference') or '').startswith('Section 358 ·') and re.search(r'Indian Penal Code.*?repealed',s.get('content',''),re.I|re.S)),None)
@@ -288,3 +369,34 @@ def answer(question,sources):
     return ('### Relevant legal source excerpts\n\n'+'\n\n'.join(excerpts)+
             '\n\nOpen the cited sources for the complete wording, amendments and context. These excerpts are not a determination of liability.')
 
+
+
+def chat_answer(question,sources):
+    """An economical, honestly extractive fallback, not a raw PDF dump.
+
+    Full excerpts remain accessible in source cards. Specialized verified
+    explanations (when available) can be returned even without the model.
+    """
+    result=answer(question,sources)
+    if not result.startswith('### Relevant legal source excerpts'):
+        return result
+    lines=[]
+    terms=set(words(question))
+    for i,source in enumerate(sources,1):
+        body=source.get('content','')
+        # Remove standalone page headers and stray PDF glyphs only in the
+        # rendered snippet; the full evidence and source locators stay intact.
+        body=re.sub(r'^\s*(?:\d+\s+)?THE CONSTITUTION OF INDIA[^\n]*\n|^\s*APPENDIX\s+[IVX]+[^\n]*\n', '', body,flags=re.I|re.M)
+        body=re.sub(r'[\uf000-\uf8ff]+','',body)
+        parts=sentences(complete_text(body))
+        if not parts:continue
+        ranked=sorted(enumerate(parts),key=lambda x:(-len(terms & set(words(x[1]))),x[0]))
+        snippet=trim(ranked[0][1],340)
+        if not snippet:continue
+        label=source.get('filename','Legal source')
+        locator=public_locator(source.get('source_reference'))
+        if locator:label+=' — '+locator
+        lines.append(f"- **{safe_md(label)}:** {safe_md(snippet)} [S{i}]")
+        if len(lines)>=3:break
+    if not lines:return 'A matching legal source was found. Open Sources for the provision; a reliable plain-language explanation is not available.'
+    return ('### Key source points\n\n'+'\n'.join(lines)+'\n\nA generated explanation is unavailable; open Sources for the complete provisions.')

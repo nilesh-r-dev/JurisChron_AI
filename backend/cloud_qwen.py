@@ -93,6 +93,7 @@ def make_messages(question, sources, history, case_context, allow_private):
         "For every distinct question or subquestion, use relevant supplied evidence first. "
         "For evidence-supported claims, cite supporting reference labels exactly as [S1], [S2]. Never attach a citation to unrelated claims. "
         "Start directly with the answer; avoid boilerplate such as 'based on the provided evidence', 'found in your indexed library', or descriptions of the retrieval process. "
+        "Do not copy a list of retrieved passages into the answer. Explain the meaning in original, readable sentences; ignore repeated PDF headers, page numbers, footnote markers and appendix headings. For a changed law, lead with the current operative effect and separately explain what the earlier provision did. Do not present a historical rule as currently operative. "
         "Do not print PDF page numbers or internal locator metadata. Use the statute, section, article, or judgment name and citation labels instead. Preserve material uncertainty. "
         "If the evidence is missing, irrelevant, or covers only part of the question, do not stop at saying no source was found. "
         "Answer the uncovered general question using your own general knowledge, including legal education, "

@@ -32,6 +32,12 @@ class KnowledgeTests(unittest.TestCase):
         self.assertIn("created_by=%s",c.calls[-1][0])
         self.assertIn("' & '",c.calls[-1][0])
         self.assertIsNone(k.lookup(Cursor([{'ok':1},None,[DOC]]),A,'lattice cryptography'))
+    def test_ordinary_legal_query_does_not_lookup_raw_private_document(self):
+        c=Cursor([{'ok':1},None])
+        self.assertIsNone(k.lookup(c,A,'What is Article 370?',allow_documents=False))
+        self.assertEqual(len(c.calls),2)
+        self.assertTrue(all('knowledge_chunks' not in sql for sql,_ in c.calls))
+        self.assertEqual(k.lookup(Cursor([{'ok':1},LESSON]),A,'What is a lattice?',allow_documents=False)['answer'],LESSON['studio_metadata']['answer'])
     def test_feedback_exact_owner_only_and_latest_negative(self):
         row={'answer':'Fixture answer','rating':'up','status':'draft','sources':[]}
         c=Cursor([row])

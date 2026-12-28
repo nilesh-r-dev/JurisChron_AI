@@ -111,7 +111,7 @@ def previous(c,uid,sid,limit=4):
 
 def fallback(question,sources,mode):
     if sources and all(x.get('source_kind') in ('public_law','public_judgment') for x in sources):
-        return shared.answer(question,sources)
+        return shared.chat_answer(question,sources)
     if sources:
         intro={'offline':'AI service is temporarily unavailable. These passages are directly retrieved from your selected case.',
                'failed':'JurisChron AI could not generate a source-linked answer. These passages are directly retrieved from your selected case.',
@@ -316,6 +316,10 @@ def chat_topics(question):
     parts=re.split(r'(?<=\?)\s+|\n+\s*(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
     return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:4] or [question]
 
+PRIVATE_KNOWLEDGE_REQUEST=re.compile(
+    r"\b(?:learning studio|my (?:saved )?(?:knowledge|notes|lessons|files|documents|pdfs?)|"
+    r"my uploaded (?:files|documents|pdfs?)|(?:from|according to|in) (?:my|the) (?:saved |uploaded )?(?:notes|lessons|knowledge|documents|files|pdfs?))\b",re.I)
+
 def public_chat_sources(c,question):
     """Try each clearly separated legal topic; keep citation evidence in fair order."""
     topics=[]
@@ -384,24 +388,28 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 query=focus+'\nFollow-up: '+payload.question
         retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
         legal_general=not case_context and shared.is_legal(retrieval_query)
-        public_sources=public_chat_sources(c,retrieval_query) if legal_general else []
-        learned=saved=None
         private_followup=bool(not s['case_id'] and case_summary.is_followup(payload.question)
             and any(any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or [])) for h in history))
+        private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus)))
+        public_sources=public_chat_sources(c,retrieval_query) if legal_general and not private_request else []
+        learned=saved=None
         if not s['case_id']:
-            # Public approved statutes take priority. Private Studio entries
-            # stay owner-only and never become model prompts or shared sources.
-            if not public_sources or private_followup:
-                learned=knowledge.lookup(c,uid,focus)
-            if not learned and not private_followup and payload.use_ollama and len(chat_topics(retrieval_query))==1:
+            # General legal questions should be explained from approved public
+            # sources (or general model knowledge), never silently replaced
+            # with a private PDF excerpt. Deliberately taught exact lessons
+            # remain available; explicit private requests stay private.
+            if not public_sources or private_request:
+                learning_query=PRIVATE_KNOWLEDGE_REQUEST.sub(' ',focus).strip() if private_request else focus
+                learned=knowledge.lookup(c,uid,learning_query or focus,allow_documents=private_request or not legal_general)
+            if not learned and not private_request and payload.use_ollama and len(chat_topics(retrieval_query))==1:
                 saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
     sources=private_image_sources if image_context else (retrieve(token,s['case_id'],payload.question,history,identity=identity) if case_context else (learned['sources'] if learned else public_sources))
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(not learned and not saved and not private_followup and payload.use_ollama and qwen.configured() and
+    want_hosted=(not learned and not saved and not private_request and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(not learned and not saved and not private_followup and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not learned and not saved and not private_request and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -424,7 +432,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             status,answer='retrieved',learned['answer']
         elif saved:
             status,answer='draft',saved
-        elif private_followup and not sources:
+        elif private_request and not sources:
             status,answer='not_found','No matching saved knowledge passage was found. Try a more specific question.'
         elif want_hosted:
             hosted_lease='running:'+str(uuid4())

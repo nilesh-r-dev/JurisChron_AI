@@ -126,6 +126,43 @@ class ChatTest(unittest.TestCase):
         generate.assert_called_once_with(saved['question'],[],[],False,False)
         self.assertEqual(finish.calls[0][1][:3],('draft',expected,'[]'))
 
+    def test_owner_ordinary_legal_query_does_not_fall_back_to_private_pdf(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        q='What is article 370'
+        saved={'id':UUID(ID),'seq':1,'question':q,'answer':'','status':'running:fixture','sources':[]}
+        generated='An educational answer.'
+        completed={**saved,'status':'draft','answer':'**'+chat.GENERAL_INFORMATION_HEADING+'**\n\n'+generated}
+        first=Cursor([session,[],{'ok':1},None])
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},{'n':0},saved])
+        finish=Cursor([completed])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation),fake_db(finish)]), \
+                patch.object(chat.shared,'search',return_value=[]), \
+                patch.object(chat.qwen,'generate',return_value=generated) as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':q,'use_ollama':True})
+        self.assertEqual(result.status_code,201,result.text)
+        self.assertEqual(result.json()['status'],'draft')
+        generate.assert_called_once_with(q,[],[],False,False)
+        self.assertTrue(all('knowledge_chunks' not in sql for sql,_ in first.calls))
+
+    def test_private_learning_request_without_match_never_egresses(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        q='Explain Article 370 from my uploaded documents'
+        first=Cursor([session,[],{'ok':1},None,[]])
+        saved={'id':UUID(ID),'seq':1,'question':q,'answer':'No matching saved knowledge passage','status':'not_found','sources':[]}
+        reservation=Cursor([session,[],{'n':0,'latest':0},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), \
+                patch.object(chat.shared,'search') as search, \
+                patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':q,'use_ollama':True})
+        self.assertEqual(result.status_code,201,result.text)
+        generate.assert_not_called()
+        search.assert_not_called()
+        inserted=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+        self.assertEqual(inserted[5],'not_found')
     def test_multi_topic_public_search_and_hybrid_response(self):
         article={'source_kind':'public_law','source_id':'constitution','chunk_no':1,'source_reference':'Article 191','filename':'Constitution','content':'Synthetic article fixture'}
         traffic={'source_kind':'public_law','source_id':'motor','chunk_no':2,'source_reference':'Section 119','filename':'Motor Vehicles Act','content':'Synthetic traffic fixture'}
