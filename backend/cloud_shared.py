@@ -3,6 +3,7 @@ The existing verified-session transaction is supplied by callers. No new grants.
 """
 import re
 from urllib.parse import urlsplit
+from backend import cloud_catalog as catalog
 from backend.cloud_case_summary import is_followup, safe_md, trim, sentences, complete_text
 
 STOP=set('a an the it its i me my about what which why how when where who tell give explain simple language please is are was were be been being of in on by to from for with that this these those and or can could would should do does did find search law legal judgment judgments case cases statute statutory section article above previous again more'.split())
@@ -44,25 +45,36 @@ ACTS={
  'LegalServicesAct':r'legal services authorities act',
  'SCSTAct':r'(?:sc[/ &]+st|scheduled castes and scheduled tribes)(?: prevention of atrocities)? act',
 }
-LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque (?:dishonou?r|bounce)|traffic rules?|driving rules?|road traffic|motor vehicles?|fundamental duties|constitutional rights)\b|कायदा|कलम|धारा|न्यायालय',re.I)
+# Keep legacy aliases and source identifiers while supporting catalogue titles.
+LEGACY_ACTS=dict(ACTS)
+for _key in catalog.CATALOG:
+    _pattern=catalog.pattern(_key)
+    if _pattern:
+        ACTS[_key]=ACTS[_key]+'|'+_pattern if _key in ACTS else _pattern
+LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|rule|regulation|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque (?:dishonou?r|bounce)|traffic rules?|driving rules?|road traffic|motor vehicles?|fundamental duties|constitutional rights)\b|कायदा|कलम|धारा|न्यायालय',re.I)
 NAMED_JUDGMENT=re.compile(r'\b[\w.]+\s+(?:v\.|vs\.?|versus)\s+[\w.]+',re.I)
 FOLLOW=re.compile(r'\b(?:above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',re.I)
-NUMBER=r'([1-9][0-9]{0,2}[a-z]{0,3})(?![a-z0-9])'
-MARK=r'(?:sections?|sec\.?|articles?|art\.?)'
+NUMBER=r'([1-9][0-9]{0,2}(?:-?[a-z]){0,3})(?![a-z0-9])'
+MARK=r'(?:sections?|sec\.?|articles?|art\.?|rules?|regulations?)'
 REF_LIST=re.compile(MARK+r'\s*'+NUMBER+r'((?:\s*(?:,|and|or|&|versus|vs\.?)\s*'+NUMBER+r')*)',re.I)
 
 def listed_numbers(q):
     result=[]
     for m in REF_LIST.finditer(q):
-        result.append(m.group(1).upper())
+        result.append(m.group(1).upper().replace('-',''))
         if m.group(2):
-            result.extend(n.upper() for n in re.findall(NUMBER,m.group(2),re.I))
+            result.extend(n.upper().replace('-','') for n in re.findall(NUMBER,m.group(2),re.I))
     return list(dict.fromkeys(result))
 PUBLIC_WHERE="""s.status='published' AND s.published_at IS NOT NULL
  AND s.studio_metadata->>'kind'='public_index' AND s.source_type IN ('law','judgment')
+ AND NOT (COALESCE(s.studio_metadata->>'document_kind','')='rules' AND k.locator LIKE 'Rule %%')
  AND EXISTS(SELECT 1 FROM jc_cloud.workspace_admins a WHERE a.user_id=s.created_by)"""
-SELECT="""SELECT s.id::text AS source_id,s.title AS filename,s.source_url,s.source_type,
- k.chunk_no,k.locator AS source_reference,k.content
+SELECT="""SELECT s.id::text AS source_id,s.title AS filename,
+ CASE WHEN s.studio_metadata->>'origin'='india_code_expansion_v1'
+ AND (s.studio_metadata->'section_items'->>substring(k.locator from '^Section ([0-9A-Z]+) ·')) ~ '^[0-9a-f-]{36}$'
+ THEN 'https://indiacode.gov.in/items/'||(s.studio_metadata->'section_items'->>substring(k.locator from '^Section ([0-9A-Z]+) ·'))
+ ELSE s.source_url END AS source_url,s.source_type,
+ s.edition_date::text AS edition_date,s.studio_metadata->>'catalogue_repealed' AS catalogue_repealed,k.chunk_no,k.locator AS source_reference,k.content
  FROM jc_cloud.knowledge_chunks k JOIN jc_cloud.knowledge_sources s ON s.id=k.source_id WHERE """
 
 def official(url):
@@ -73,7 +85,17 @@ def official(url):
     except (ValueError,TypeError,AttributeError):return False
 
 def act_names(q):
-    return [a for a,p in ACTS.items() if re.search(r'(?<!\w)(?:'+p+r')(?!\w)',q,re.I)]
+    matched=catalog.matches(q)
+    result=[key for key,_ in matched]
+    for key,pattern in LEGACY_ACTS.items():
+        for m in re.finditer(r'(?<!\w)(?:'+pattern+r')(?!\w)',q,re.I):
+            short=catalog.normalize(m.group())
+            # A longer, explicitly named statute wins over a legacy suffix,
+            # e.g. Societies Registration Act vs Registration Act.
+            if any(key!=other and (' '+short+' ') in (' '+alias+' ') for other,alias in matched):
+                continue
+            result.append(key);break
+    return list(dict.fromkeys(result))
 
 def exact_ref(q):
     """One unambiguous Indian Act/article. Never turn a bare Section into a guess."""
@@ -83,9 +105,17 @@ def exact_ref(q):
         p=r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)'
         for pat in (p+r'[ ,]*(?:(?:18|19|20)\d{2}\b[ ,]*)?(?:'+MARK+r'\s*)?'+NUMBER,
                     MARK+r'\s*'+NUMBER+r'\s*(?:of\s+(?:the\s+)?)?'+p):
-            refs.extend((a,m.group(1).upper()) for m in re.finditer(pat,q,re.I))
+            refs.extend((a,m.group(1).upper().replace('-','')) for m in re.finditer(pat,q,re.I) if not re.fullmatch(r'(?:18|19|20)\d{2}',m.group(1)) or re.search(MARK+r'\s*'+re.escape(m.group(1)),m.group(),re.I))
     explicit=listed_numbers(q)
-    if len(acts)==1:refs.extend((acts[0],n) for n in explicit)
+    if len(acts)==1:
+        key=acts[0]
+        explicit_kind=re.search(r'\b(section|sec\.?|article|art\.?|rule|regulation)s?\s*'+NUMBER,q,re.I)
+        if explicit_kind:
+            kind=explicit_kind.group(1).lower()
+            expected=catalog.label(key).lower()
+            actual='section' if kind.startswith('sec') else 'article' if kind.startswith('art') else 'regulation' if kind.startswith('regulation') else 'rule'
+            if actual!=expected:return False
+        refs.extend((key,n) for n in explicit)
     elif not acts and re.search(r'\b(?:articles?|art\.?)\s*'+NUMBER,q,re.I) and not re.search(r'\b(?:sections?|sec\.?)\s*'+NUMBER,q,re.I):
         refs.extend(('Constitution',n) for n in explicit)
     refs=list(dict.fromkeys(refs))
@@ -105,14 +135,20 @@ def reference_topics(q):
             return list(dict.fromkeys(refs))
         return []
     numbers=listed_numbers(q)
+    if len(acts)==1:
+        markers=re.findall(r'\b(sections?|sec\.?|articles?|art\.?|rules?|regulations?)\s*'+NUMBER,q,re.I)
+        expected=catalog.label(acts[0]).lower()
+        for marker,_ in markers:
+            actual='section' if marker.lower().startswith('sec') else 'article' if marker.lower().startswith('art') else 'regulation' if marker.lower().startswith('regulation') else 'rule'
+            if actual!=expected:return []
     if len(numbers)>1 and (len(acts)==1 or (not acts and re.search(r'\b(?:articles?|art\.?)\s*'+NUMBER,q,re.I) and not re.search(r'\b(?:sections?|sec\.?)\s*'+NUMBER,q,re.I))):
         return [(acts[0] if acts else 'Constitution',n) for n in numbers]
     return []
 
 def canonical_question(act,number):
     names={'Constitution':'Constitution of India','ContractAct':'Indian Contract Act','TransferOfPropertyAct':'Transfer of Property Act','NegotiableInstrumentsAct':'Negotiable Instruments Act','LimitationAct':'Limitation Act','SpecialMarriageAct':'Special Marriage Act','HinduSuccessionAct':'Hindu Succession Act','SCSTAct':'SC ST Act','ArbitrationAct':'Arbitration Act','DomesticViolenceAct':'Domestic Violence Act','ITAct':'Information Technology Act','RTIAct':'Right to Information Act','NDPSAct':'NDPS Act','POCSOAct':'POCSO Act','LegalServicesAct':'Legal Services Authorities Act','SaleOfGoodsAct':'Sale of Goods Act'}
-    name=names.get(act) or re.sub(r'(?<=[a-z])(?=[A-Z])',' ',act)
-    return ('Article ' if act=='Constitution' else 'Section ')+number+' of '+name
+    name=names.get(act) or catalog.display(act) or re.sub(r'(?<=[a-z])(?=[A-Z])',' ',act)
+    return catalog.label(act)+' '+number+' of '+name
 
 def words(q):
     for a in act_names(q):q=re.sub(r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)',' ',q,flags=re.I)
@@ -205,14 +241,14 @@ def provision_slice(text,number):
     if page_is_index(text):return None,None
     if corrupted_label({'content':text},number):return None,None
     headings=[m for m in HEADING.finditer(text) if provision_heading(text,m)]
-    match=next((m for m in headings if m.group(1).upper()==number.upper()),None)
+    match=next((m for m in headings if m.group(1).upper().replace('-','')==number.upper()),None)
     # A PDF superscript can fuse with a section number, e.g. "266A" for
     # section 66A. Only correct it when the same page contains the matching
     # numbered footnote explicitly naming that section/article.
     note=None
     if not match:
         for m in headings:
-            raw=m.group(1).upper()
+            raw=m.group(1).upper().replace('-','')
             if not raw.endswith(number.upper()):continue
             prefix=raw[:-len(number)]
             if not re.fullmatch(r'[1-9]\d?',prefix):continue
@@ -236,7 +272,7 @@ def corrupted_label(row,number):
     The next independently numbered heading must actually be the lower
     suffix's successor, or a same-page footnote must explicitly say so."""
     headings=[m for m in HEADING.finditer(row['content']) if provision_heading(row['content'],m)]
-    at=next((i for i,m in enumerate(headings) if m.group(1).upper()==number.upper()),None)
+    at=next((i for i,m in enumerate(headings) if m.group(1).upper().replace('-','')==number.upper()),None)
     if at is None:return False
     for cut in (1,2):
         suffix=number[cut:]
@@ -270,7 +306,7 @@ def unlabelled_provision(c,act,number):
         body,end=provision_slice(row['content'],number)
         page=re.fullmatch(r'PDF page (\d+)',row['source_reference'] or '')
         if not body or not page:continue
-        label=('Article ' if act=='Constitution' else 'Section ')+number
+        label=catalog.label(act)+' '+number
         r={k:v for k,v in row.items() if k!='next_content'}
         result.append(dict(r,content=body,source_reference=label+' · PDF page '+page.group(1)))
         # A continuation does not become an entire unrelated page. Keep its
@@ -345,17 +381,17 @@ def search(c,question,mode='all'):
     sql=SELECT+PUBLIC_WHERE
     if ref:
         act,number=ref
-        label='Article' if act=='Constitution' else 'Section'
-        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE %s ORDER BY k.chunk_no LIMIT 5"
-        params=[act+'.pdf',label+' '+number+' · PDF page %']
+        label=catalog.label(act)
+        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND (k.locator LIKE %s OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE %s)) ORDER BY CASE WHEN s.studio_metadata->>'origin'='india_code_expansion_v1' THEN 0 ELSE 1 END,k.chunk_no LIMIT 12"
+        params=[act+'.pdf',label+' '+number+' · PDF page %',label+' '+number+' · India Code%']
     elif mapped:
         act,numbers=mapped
-        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE ANY(%s) ORDER BY k.chunk_no LIMIT 8"
-        params=[act+'.pdf',['Section '+n+' · PDF page %' for n in numbers]]
+        sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND (k.locator LIKE ANY(%s) OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE ANY(%s))) ORDER BY CASE WHEN s.studio_metadata->>'origin'='india_code_expansion_v1' THEN 0 ELSE 1 END,k.chunk_no LIMIT 24"
+        params=[act+'.pdf',['Section '+n+' · PDF page %' for n in numbers],['Section '+n+' · India Code%' for n in numbers]]
     elif overview:
         # Retrieve the Act's own introduction rather than a table of contents
         # or a title-only first page. Keep the first substantive page.
-        sql+=" AND s.source_type='law' AND ((lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE 'PDF page %%' AND k.content ~* 'BE[[:space:]]+it[[:space:]]+enacted|An[[:space:]]+Act[[:space:]]+to|WE,[[:space:]]+THE[[:space:]]+PEOPLE[[:space:]]+OF[[:space:]]+INDIA')"
+        sql+=" AND s.source_type='law' AND ((lower(s.studio_metadata->>'legacy_id')=lower(%s) AND ((k.locator LIKE 'PDF page %%' AND k.content ~* 'BE[[:space:]]+it[[:space:]]+enacted|An[[:space:]]+Act[[:space:]]+to|WE,[[:space:]]+THE[[:space:]]+PEOPLE[[:space:]]+OF[[:space:]]+INDIA') OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND (k.locator='Preamble · India Code' OR k.locator LIKE 'Section 1 · India Code%%' OR k.locator LIKE 'Rule 1 · India Code%%' OR k.locator LIKE 'Section 2 · India Code%%' OR k.locator LIKE 'Rule 2 · India Code%%'))))"
         params=[overview+'.pdf']
         if overview=='IPC':
             sql+=" OR (lower(s.studio_metadata->>'legacy_id')='bns.pdf' AND k.locator LIKE 'Section 358 · PDF page %%')"
@@ -365,7 +401,7 @@ def search(c,question,mode='all'):
         if not terms:return []
         # AND first: no arbitrary single-word matches to a multi-word question.
         # Search page text and named judgments (titles can be absent from later pages).
-        sql+=" AND k.locator LIKE 'PDF page %%' AND (k.search_vector @@ plainto_tsquery('simple',%s) OR (s.source_type='judgment' AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)))"
+        sql+=" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%')) AND (k.search_vector @@ plainto_tsquery('simple',%s) OR (s.source_type='judgment' AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)))"
         params=[' '.join(terms),' '.join(terms)]
         if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
         elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
@@ -380,7 +416,7 @@ def search(c,question,mode='all'):
     # Discard empty page fragments and non-official links before deciding
     # whether a labelled provision was found.
     rows=[r for r in rows if official(r.get('source_url')) and clean_pdf(r.get('content')) and
-          not page_is_index(r['content']) and (not ref or not corrupted_label(r,ref[1]))]
+          (is_structured(r) or not page_is_index(r['content'])) and (not ref or is_structured(r) or not corrupted_label(r,ref[1]))]
     ni138=(ref==('NegotiableInstrumentsAct','138') or mapped==('NegotiableInstrumentsAct',('138',)))
     if not rows and ni138:
         c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
@@ -388,8 +424,23 @@ def search(c,question,mode='all'):
             AND k.locator='PDF page 28' AND k.content ~ %s ORDER BY k.chunk_no LIMIT 1""",
             (r'(?in)^[[:space:]]*138[.][[:space:]]+Dishonour of cheque',))
         rows=c.fetchall()
-    if not rows and ref:
+    if ref and rows:
+        # Do not mix different editions of an Act in a single exact answer.
+        first=rows[0]['source_id']
+        rows=[r for r in rows if r['source_id']==first][:5]
+    if not rows and ref and ref[0] in LEGACY_ACTS:
         rows=unlabelled_provision(c,*ref)
+    if not rows and ref and catalog.label(ref[0])=='Rule':
+        c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+            AND lower(s.studio_metadata->>'legacy_id')=lower(%s)
+            AND k.locator LIKE 'PDF page %%'
+            AND k.content ~* %s
+            ORDER BY k.chunk_no LIMIT 5""",(ref[0]+'.pdf',r'(?n)^[[:blank:]]*(?:[0-9]{1,2}\[)?'+re.escape(ref[1])+r'[[:blank:]]*[.][[:blank:]]*[[:alpha:]]'))
+        # An exact heading could be reused in a schedule. Admit only a unique
+        # page and do not relabel it with an unverified provision number.
+        candidates=[r for r in c.fetchall() if official(r.get('source_url')) and not page_is_index(r['content'])]
+        if len(candidates)==1:
+            r=dict(candidates[0]);r['content']='Unverified rule heading — confirm against the original PDF.\n'+r['content'];rows=[r]
     if mapped:
         # A mapped overview must cover every available provision, not just
         # whichever one happens to have the first eight indexed chunks.
@@ -398,6 +449,8 @@ def search(c,question,mode='all'):
         for n in mapped[1]:
             matched=[r for r in rows if (r['source_reference'] or '').startswith(label+' '+n+' ·')]
             # Preserve the existing specially verified NI page.
+            if matched:
+                first=matched[0]['source_id'];matched=[r for r in matched if r['source_id']==first]
             if ni138 and not matched:matched=rows
             if not matched:matched=unlabelled_provision(c,mapped[0],n)
             groups.append(matched)
@@ -415,7 +468,7 @@ def search(c,question,mode='all'):
         # already-matching candidates.
         joined=' OR '.join(terms)
         threshold=max(2,(len(terms)*2+2)//3)
-        sql=SELECT+PUBLIC_WHERE+""" AND k.locator LIKE 'PDF page %%'
+        sql=SELECT+PUBLIC_WHERE+""" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))
           AND k.search_vector @@ websearch_to_tsquery('simple',%s)
           AND (SELECT count(*) FROM unnest(%s::text[]) AS q(term)
                WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term)
@@ -443,7 +496,7 @@ def search(c,question,mode='all'):
             title=set(re.findall(r'[^\W_]+',r['filename'].casefold()))
             local=max((len(q & set(re.findall(r'[^\W_]+',p.casefold()))) for p in sentences(content)),default=0)
             return 3*len(q & tok)+2*local+2*len(q & title)
-        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url']) and not page_is_index(r['content'])]
+        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url']) and (is_structured(r) or not page_is_index(r['content']))]
         counts={};ranked=[]
         while remaining and len(ranked)<8:
             best=max(remaining,key=lambda x:(x[2]-1.5*counts.get(x[1]['source_id'],0),-x[0]))
@@ -462,7 +515,7 @@ def search(c,question,mode='all'):
             body=r['content'][start.start():]
             end=re.search(r'^\s*139[.]\s+',body,re.M)
             r['content']=body[:end.start()] if end else body
-        r['content']=clip(r['content'],terms,bool(ref or mapped))
+        r['content']=r['content'][:5500] if ref and is_structured(r) else clip(r['content'],terms,bool(ref or mapped))
         match=re.search(r'PDF page (\d+)',r['source_reference'] or '')
         r['page_no']=int(match.group(1)) if match else None
         out.append(r)
@@ -473,11 +526,39 @@ def search(c,question,mode='all'):
     old_act=ref[0] if ref else overview
     if old_act in repeal and out and not (old_act=='IPC' and overview=='IPC'):
         out.extend(search(c,repeal[old_act],'law')[:max(0,8-len(out))])
-    return out
+    if ref and ref[0]=='DPDPRules' and ref[1]!='1' and out:
+        c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+            AND s.studio_metadata->>'legacy_id'='DPDPRules.pdf'
+            AND s.studio_metadata->>'document_kind'='verified_rules'
+            AND k.locator LIKE 'Rule 1 · India Code%%'
+            ORDER BY k.chunk_no LIMIT 1""",())
+        for row in c.fetchall():
+            r=dict(row)
+            if not official(r.get('source_url')):continue
+            r['source_kind']='public_'+r.pop('source_type')
+            r['content']=clip(r['content'],[],True)
+            r['page_no']=None;out.append(r)
+    if ref and ref[0]=='IC_c058fa9feaf04ca398f13443b087bca9' and out:
+        c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+            AND s.studio_metadata->>'legacy_id'='DPDPCommencement.pdf'
+            AND k.locator LIKE 'PDF page %%'
+            AND k.content ~* 'appoints|appoint|come into force|commencement'
+            ORDER BY k.chunk_no LIMIT 2""",())
+        for row in c.fetchall():
+            r=dict(row)
+            if not official(r.get('source_url')):continue
+            r['source_kind']='public_'+r.pop('source_type')
+            r['content']=clip(r['content'],[],True)
+            r['page_no']=None
+            out.append(r)
+    return out[:8]
+
+def is_structured(row):
+    return bool(re.search(r' · India Code(?: · PDF page \d+)?(?: · part \d+)?$',str(row.get('source_reference') or '')))
 
 def public_locator(reference):
     """Short public citation label; never modify stored retrieval metadata."""
-    return re.sub(r'(?:\s*[·—–,:-]\s*)?\bPDF\s+page\s+\d+\s*$', '', str(reference or ''), flags=re.I).strip()
+    return re.sub(r'(?:\s*[·—–,:-]\s*)?(?:India Code(?:\s*·\s*PDF\s+page\s+\d+)?|\bPDF\s+page\s+\d+)(?:\s*·\s*part\s+\d+)?\s*$', '', str(reference or ''), flags=re.I).strip()
 
 def clean_generated(text):
     """Normalize obvious extraction artifacts, not factual legal content."""
@@ -523,7 +604,7 @@ def repeal_notice(question,sources):
     for act,(successor,number,old) in by_act.items():
         if act not in asked:continue
         for i,source in enumerate(sources,1):
-            if (source.get('filename','').casefold()==successor.casefold()
+            if (source.get('filename','').split(',')[0].casefold()==successor.casefold()
                 and (source.get('source_reference') or '').startswith('Section '+number+' ·')
                 and re.search(re.escape(old)+r'.{0,120}\bis hereby repealed\b',re.sub(r'\s+',' ',source.get('content','')),re.I)):
                 notices.append(f'{old} was repealed by section {number} of the {successor}, subject to the applicable savings provisions. [S{i}]')
@@ -533,7 +614,7 @@ def repeal_notice(question,sources):
 def omission_notice(question,sources):
     ref=exact_ref(question)
     if not ref:return ''
-    label=('Article' if ref[0]=='Constitution' else 'Section')+' '+ref[1]
+    label=catalog.label(ref[0])+' '+ref[1]
     for i,source in enumerate(sources,1):
         if not (source.get('source_reference') or '').startswith(label+' ·'):continue
         body=clean_pdf(source.get('content',''))

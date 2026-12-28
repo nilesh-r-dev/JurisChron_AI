@@ -29,7 +29,7 @@ class SharedTests(unittest.TestCase):
         self.assertIn("workspace_admins",sql)
         self.assertIn("studio_metadata->>'kind'='public_index'",sql)
         self.assertNotIn("document_chunks",sql)
-        self.assertEqual(args,('Constitution.pdf','Article 191 · PDF page %'))
+        self.assertEqual(args,('Constitution.pdf','Article 191 · PDF page %','Article 191 · India Code%'))
     def test_no_guessed_section(self):
         c=Cursor([row()])
         self.assertEqual(shared.search(c,'Section 99'),[])
@@ -65,7 +65,7 @@ class SharedTests(unittest.TestCase):
             def fetchall(self):return [ipc] if len(self.calls)==1 else [bns]
         c=TwoQueries();sources=shared.search(c,'IPC Section 202')
         self.assertEqual([x['filename'] for x in sources],['Indian Penal Code','Bharatiya Nyaya Sanhita'])
-        self.assertEqual(c.calls[1][1],('BNS.pdf','Section 358 · PDF page %'))
+        self.assertEqual(c.calls[1][1],('BNS.pdf','Section 358 · PDF page %','Section 358 · India Code%'))
     def test_new_topic_scope_and_natural_language(self):
         q='What are traffic rules in India?'
         self.assertTrue(shared.is_legal(q))
@@ -175,3 +175,44 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(shared.public_locator('Paragraph 15'),'Paragraph 15')
 if __name__=='__main__':unittest.main()
 
+
+class IndiaCodeExpansionTests(unittest.TestCase):
+    def test_expanded_catalog_exact_reference(self):
+        cases=[
+            ('Section 8 of Digital Personal Data Protection Act, 2023','8','Section'),
+            ('Rule 5 of DPDP Rules','5','Rule'),
+            ('Rule 3 of CGST Rules','3','Rule'),
+            ('Section 45Z-I of Reserve Bank of India Act','45ZI','Section'),
+            ('Section 11 of Copyright Act, 1957','11','Section'),
+            ('Section 4 of PMLA','4','Section'),
+            ('Rule 3 of Central Motor Vehicles Rules 1989','3','Rule'),
+        ]
+        for question,number,label in cases:
+            ref=shared.exact_ref(question)
+            self.assertTrue(ref,question)
+            self.assertEqual(ref[1],number,question)
+            self.assertEqual(shared.catalog.label(ref[0]),label,question)
+    def test_act_rule_mismatch_and_year(self):
+        self.assertIs(shared.exact_ref('Section 5 of DPDP Rules'),False)
+        self.assertIs(shared.exact_ref('Rule 5 of DPDP Act'),False)
+        self.assertEqual(shared.reference_topics('Sections 5 and 6 of DPDP Rules'),[])
+        self.assertIsNone(shared.exact_ref('Explain Copyright Act 1957'))
+        self.assertIs(shared.exact_ref('Section 99'),False)
+    def test_provenance_and_structured_locator(self):
+        r=dict(row(),source_reference='Rule 3 · India Code · PDF page 12',content='3. A rule fixture with a substantive body.')
+        c=Cursor([r])
+        got=shared.search(c,'Rule 3 of CGST Rules')
+        self.assertEqual(len(got),1)
+        self.assertEqual(got[0]['source_reference'],r['source_reference'])
+        self.assertEqual(shared.public_locator(got[0]['source_reference']),'Rule 3')
+        self.assertEqual(shared.public_locator('Section 45ZI · India Code · part 2'),'Section 45ZI')
+        self.assertIn('Rule 3 · India Code%',c.calls[0][1])
+        self.assertIn('section_items',c.calls[0][0])
+        self.assertIn("s.status='published'",c.calls[0][0])
+    def test_exact_structured_section_preferred(self):
+        r=dict(row(),source_reference='Section 138 · India Code',content='138. A synthetic provision.')
+        old=dict(r,source_id='different',source_reference='Section 138 · PDF page 3')
+        c=Cursor([r,old])
+        got=shared.search(c,'Section 138 of Negotiable Instruments Act')
+        self.assertEqual(len(got),1)
+        self.assertEqual(got[0]['source_reference'],r['source_reference'])
