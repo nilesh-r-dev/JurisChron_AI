@@ -264,6 +264,11 @@ def summarize(question,sources,focused=None):
         keywords=terms(focus_q)
         matched=[p for p in rank(items,focus_q) if keywords&terms(p[2])]
         lines.append('### Relevant facts')
+        if not matched and keywords & {'amount','sum','money','financial','payment','payments','paid','outstanding','repayment','loan','invoice','receipt'}:
+            # Related financial records can clarify a financial question,
+            # but a match is not proof of the exact balance or liability.
+            matched=[p for p in rank(items,focus_q) if MONEY.search(p[2])][:4]
+            if matched:lines.append('Related financial records (not a calculated or verified balance):')
         if matched:
             for i,_,p in matched[:8]:lines.append('- '+format_piece(p,i,520))
         else:

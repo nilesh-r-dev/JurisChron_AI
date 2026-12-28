@@ -9,7 +9,7 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from backend.cloud_shared import public_locator
+from backend.cloud_shared import public_locator, clean_pdf
 
 GENERAL_INFORMATION_HEADING = 'General information (not source-verified)'
 MODEL = 'qwen/qwen3.8-27b'
@@ -83,7 +83,7 @@ def make_messages(question, sources, history, case_context, allow_private):
         {'ref': f'S{i+1}', 'title': str(s.get('filename', ''))[:180],
          'locator': public_locator(s.get('source_reference'))[:120],
          'kind': s.get('source_kind', 'private_case'),
-         'content': str(s.get('content', ''))[:1800]}
+         'content': clean_pdf(s.get('content', ''))[:1800]}
         for i, s in enumerate(sources[:8])
     ]
     recent = []
@@ -94,6 +94,9 @@ def make_messages(question, sources, history, case_context, allow_private):
         "For evidence-supported claims, cite supporting reference labels exactly as [S1], [S2]. Never attach a citation to unrelated claims. "
         "Start directly with the answer; avoid boilerplate such as 'based on the provided evidence', 'found in your indexed library', or descriptions of the retrieval process. "
         "Do not copy a list of retrieved passages into the answer. Explain the meaning in original, readable sentences; ignore repeated PDF headers, page numbers, footnote markers and appendix headings. For a changed law, lead with the current operative effect and separately explain what the earlier provision did. Do not present a historical rule as currently operative. "
+        "A contents-page heading is not statutory wording; a continuation may be incomplete. Never infer penalties, dates or exceptions from a title alone. "
+        "For older criminal codes, distinguish the old provision from the applicable successor law and any documented savings; never equate similarly numbered provisions. If the question omits the applicable Act or is ambiguous, ask which Act instead of guessing. "
+        "If the question includes a follow-up, answer the follow-up using the preceding question only to resolve its subject; do not repeat all earlier answers. "
         "Do not print PDF page numbers or internal locator metadata. Use the statute, section, article, or judgment name and citation labels instead. Preserve material uncertainty. "
         "If the evidence is missing, irrelevant, or covers only part of the question, do not stop at saying no source was found. "
         "Answer the uncovered general question using your own general knowledge, including legal education, "

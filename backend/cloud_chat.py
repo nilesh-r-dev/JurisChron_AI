@@ -113,10 +113,7 @@ def fallback(question,sources,mode):
     if sources and all(x.get('source_kind') in ('public_law','public_judgment') for x in sources):
         return shared.chat_answer(question,sources)
     if sources:
-        intro={'offline':'AI service is temporarily unavailable. These passages are directly retrieved from your selected case.',
-               'failed':'JurisChron AI could not generate a source-linked answer. These passages are directly retrieved from your selected case.',
-               'retrieved':'These are relevant passages from your selected case.'}.get(mode,'Retrieved case passages.')
-        return intro+'\n\n'+'\n\n'.join(f"[S{i+1}] {x['content']}" for i,x in enumerate(sources))+'\n\nThese excerpts do not establish a court finding. Review the original records.'
+        return case_summary.summarize(question,sources)
     if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',question,re.I):
         return 'Hello! How can I help you today?'
     return ('No relevant indexed case passage was found. Try a specific keyword or index the document.' if mode=='retrieved'
@@ -175,7 +172,10 @@ def expire(c,uid=None):
 @router.post('/shared/search')
 def shared_search(payload:SharedSearchInput,identity=Depends(verified_identity)):
     with db(identity) as c:
-        sources=shared.search(c,payload.question,payload.mode)
+        if payload.mode!='judgment' and (len(shared.reference_topics(payload.question))>1 or len(chat_topics(payload.question))>1):
+            sources=public_chat_sources(c,payload.question,payload.mode)
+        else:
+            sources=shared.search(c,payload.question,payload.mode)
     return clean_response({'status':'retrieved' if sources else 'not_found',
                            'answer':shared.answer(payload.question,sources),'sources':sources})
 
@@ -235,7 +235,7 @@ def image_sources(c,uid,case_id,question):
                'OCR passage '||(p.chunk_no+1)::text AS source_reference
         FROM jc_cloud.documents d JOIN jc_cloud.document_chunks p
           ON p.owner_id=d.owner_id AND p.document_id=d.id
-        WHERE d.owner_id=%s AND d.case_id=%s AND d.media_type IN ('image/jpeg','image/png','image/webp')
+        WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending AND d.media_type IN ('image/jpeg','image/png','image/webp')
           AND d.index_status IN ('ready','partial')
         ORDER BY (position(lower(d.filename) in lower(%s))>0) DESC,
           ts_rank_cd(p.search_vector,websearch_to_tsquery('pg_catalog.simple'::regconfig,%s)) DESC,
@@ -263,9 +263,12 @@ def image_answer(sources,question='',focus=None):
                 if overlap:matches.append((-len(overlap),i,line))
         if matches:
             parts.append('### Relevant details\n\n'+'\n'.join('- '+case_summary.format_piece(line,i,380) for _,i,line in sorted(matches)[:5]))
-    parts.append('### Text found in the uploaded images')
-    for i,source in enumerate(sources,1):
-        parts.append(case_summary.safe_md(source['content'][:1500])+' [S'+str(i)+']')
+    # A focused question should not be followed by a complete dump of all
+    # OCR text. Explicit transcription remains available.
+    if not parts or re.search(r'\b(?:transcribe|extract (?:all |the )?text|(?:all|full|entire) (?:text|transcription)|what is written|read (?:the |this )?(?:image|photo))\b',question,re.I):
+        parts.append('### Text found in the uploaded images')
+        for i,source in enumerate(sources[:4],1):
+            parts.append(case_summary.safe_md(case_summary.trim(source['content'],1200))+' [S'+str(i)+']')
     parts.append('These are OCR-derived excerpts, not a visual interpretation. Check important names, dates and amounts with the original images.')
     return '\n\n'.join(parts)
 
@@ -313,14 +316,15 @@ GENERAL_INFORMATION_HEADING=qwen.GENERAL_INFORMATION_HEADING
 
 def chat_topics(question):
     """Bound retrieval of independently asked topics. Ordinary prompts stay intact."""
-    parts=re.split(r'(?<=\?)\s+|\n+\s*(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
+    parts=re.split(r'(?<=\?)\s+|(?:\n+\s*|;\s*|\s+and\s+)(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
     return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:4] or [question]
 
 PRIVATE_KNOWLEDGE_REQUEST=re.compile(
     r"\b(?:learning studio|my (?:saved )?(?:knowledge|notes|lessons|files|documents|pdfs?)|"
-    r"my uploaded (?:files|documents|pdfs?)|(?:from|according to|in) (?:my|the) (?:saved |uploaded )?(?:notes|lessons|knowledge|documents|files|pdfs?))\b",re.I)
+    r"my uploaded (?:files|documents|pdfs?)|(?:from|according to|in) (?:my|the) (?:saved |uploaded )?(?:notes|lessons|knowledge|documents|files|pdfs?)|"
+    r"(?:from|according to|in) (?:your )?(?:saved|uploaded) (?:notes|lessons|knowledge|documents|files|pdfs?))\b",re.I)
 
-def public_chat_sources(c,question):
+def public_chat_sources(c,question,mode='all'):
     """Try each clearly separated legal topic; keep citation evidence in fair order."""
     topics=[]
     for part in chat_topics(question):
@@ -328,19 +332,13 @@ def public_chat_sources(c,question):
         # Compare explicitly named sections/articles of one identifiable Act.
         # A bare 'section 99' or ambiguous cross-Act request stays unguessed.
         if shared.exact_ref(part) is False:
-            acts=shared.act_names(part)
-            refs=re.findall(shared.MARK+r'\s*'+shared.NUMBER,part,re.I)
-            refs=list(dict.fromkeys(x.upper() for x in refs))
-            if len(refs)>1 and (len(acts)==1 or (not acts and re.search(r'\barticles?\b',part,re.I))):
-                act=acts[0] if acts else 'Constitution'
-                # ACTS keys aren't all human names. Use the actual Act phrase.
-                match=re.search(shared.ACTS[act],part,re.I)
-                name=match.group() if match else 'Constitution of India'
-                label='Article' if act=='Constitution' else 'Section'
-                topics.extend(f'{label} {n} of {name}' for n in refs[:4])
-                continue
+            refs=shared.reference_topics(part)
+            if refs:
+                topics.extend(shared.canonical_question(act,n) for act,n in refs[:4])
+            # Never attach evidence from a guessed Act.
+            continue
         topics.append(part)
-    groups=[shared.search(c,part) for part in topics[:4]]
+    groups=[shared.search(c,part) if mode=='all' else shared.search(c,part,mode) for part in topics[:4]]
     out=[];seen=set()
     for rank in range(8):
         for group in groups:
@@ -354,7 +352,7 @@ def public_chat_sources(c,question):
 
 def hosted_checked_answer(answer,sources,question,legal_general):
     """Allow unsourced general education, never pretend an unmatched passage is a citation."""
-    answer=answer.replace('General information (not verified against the library)',GENERAL_INFORMATION_HEADING)
+    answer=shared.clean_generated(answer).replace('General information (not verified against the library)',GENERAL_INFORMATION_HEADING)
     if sources and answer.strip() and len(answer)<=10000 and not re.search(r'\[S\d+\]',answer):
         # Only accept a wholly ungrounded answer when the model explicitly
         # labels it. Drop unrelated retrieved excerpts from the displayed turn.
@@ -363,6 +361,13 @@ def hosted_checked_answer(answer,sources,question,legal_general):
     status,text=checked_answer(answer,sources,question,False)
     if status=='draft' and legal_general and not sources and GENERAL_INFORMATION_HEADING.casefold() not in text.casefold():
         text='**'+GENERAL_INFORMATION_HEADING+'**\n\n'+text
+    if status=='draft' and sources and legal_general:
+        omitted=shared.omission_notice(question,sources)
+        if omitted and not re.search(r'\b(?:omitted|repealed|struck down|no longer (?:valid|operative|in force))\b',text,re.I):
+            return 'retrieved',omitted,sources
+        note=shared.repeal_notice(question,sources)
+        if note and not re.search(r'\b(?:repeal(?:ed|s)?|savings|replaced)\b',text,re.I):
+            text+='\n\n**Legal status:** '+note
     return status,text,sources
 
 @router.post('/chat/sessions/{sid}/turns')
@@ -388,12 +393,23 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                 query=focus+'\nFollow-up: '+payload.question
         retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
         legal_general=not case_context and shared.is_legal(retrieval_query)
-        private_followup=bool(not s['case_id'] and case_summary.is_followup(payload.question)
-            and any(any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or [])) for h in history))
-        private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus)))
+        # Only the active topic determines follow-up privacy. A previous
+        # private turn with no matches is still private.
+        active_history=[]
+        if case_summary.is_followup(payload.question):
+            for h in reversed(history):
+                active_history.append(h)
+                if not case_summary.is_followup(h.get('question','')):break
+        private_followup=bool(not s['case_id'] and any(
+            PRIVATE_KNOWLEDGE_REQUEST.search(h.get('question','')) or
+            any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or []))
+            for h in active_history))
+        private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus) or PRIVATE_KNOWLEDGE_REQUEST.search(payload.question)))
+        ambiguous=bool(not s['case_id'] and not private_request and len(chat_topics(retrieval_query))==1
+                       and shared.exact_ref(retrieval_query) is False and not shared.reference_topics(retrieval_query))
         public_sources=public_chat_sources(c,retrieval_query) if legal_general and not private_request else []
         learned=saved=None
-        if not s['case_id']:
+        if not s['case_id'] and not ambiguous:
             # General legal questions should be explained from approved public
             # sources (or general model knowledge), never silently replaced
             # with a private PDF excerpt. Deliberately taught exact lessons
@@ -407,9 +423,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(not learned and not saved and not private_request and payload.use_ollama and qwen.configured() and
+    want_hosted=(not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(not learned and not saved and not private_request and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -428,7 +444,9 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         if count['latest']!=(history[-1]['seq'] if history else 0):
             raise HTTPException(409,'Conversation changed; refresh and try again')
         mode='offline' if payload.use_ollama and not ai_available() else 'retrieved'
-        if learned:
+        if ambiguous:
+            status,answer='not_found','Which Act do you mean? Please include the Act name and section number, for example IPC Section 202 or BNS Section 202.'
+        elif learned:
             status,answer='retrieved',learned['answer']
         elif saved:
             status,answer='draft',saved
@@ -512,28 +530,45 @@ def claim():
         # Only explicitly queued jobs. Neither user email nor owner/case IDs leave this endpoint.
         c.execute("""SELECT t.owner_id,t.id,t.session_id,t.seq,t.question,t.sources,s.case_id
         FROM jc_cloud.turns t JOIN jc_cloud.sessions s ON s.owner_id=t.owner_id AND s.id=t.session_id
-        WHERE t.status='queued' AND t.created_at>now()-interval '5 minutes' AND NOT EXISTS
+        WHERE t.status='queued' AND s.case_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(t.sources) AS x
+          WHERE coalesce(x->>'source_kind','private_case') NOT IN ('public_law','public_judgment'))
+        AND t.created_at>now()-interval '5 minutes' AND NOT EXISTS
         (SELECT 1 FROM jc_cloud.turns WHERE status LIKE 'running:%' AND created_at>now()-interval '5 minutes')
         ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED""")
         job=c.fetchone()
         if not job:
             _last_worker=time.monotonic()
             return clean_response({'job':None})
+        if PRIVATE_KNOWLEDGE_REQUEST.search(job['question']):
+            c.execute("UPDATE jc_cloud.turns SET status='not_found',answer=%s WHERE owner_id=%s AND id=%s",
+                      ('Private knowledge is searched only inside your workspace.',job['owner_id'],job['id']))
+            _last_worker=time.monotonic()
+            return clean_response({'job':None})
         lease=str(uuid4())
         c.execute("UPDATE jc_cloud.turns SET status=%s WHERE owner_id=%s AND id=%s",('running:'+lease,job['owner_id'],job['id']))
-        c.execute("""SELECT question,answer FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s AND seq<%s
+        c.execute("""SELECT question,status,sources FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s AND seq<%s
           AND status NOT LIKE 'running:%%' AND status<>'queued' ORDER BY seq DESC LIMIT 4""",(job['owner_id'],job['session_id'],job['seq']))
-        history=[{'question':x['question'][:600],'answer':x['answer'][:900]} for x in reversed(c.fetchall())]
+        # Never send a private saved lesson, private-source turn or its
+        # dependent follow-up to the legacy operator laptop. Only a standalone
+        # previously generated general question is eligible.
+        history=[]
+        for x in reversed(c.fetchall()):
+            if (x['status']=='draft' and not PRIVATE_KNOWLEDGE_REQUEST.search(x['question'])
+                and not case_summary.is_followup(x['question'])
+                and all(src.get('source_kind') in ('public_law','public_judgment') for src in x['sources'])):
+                history.append({'question':x['question'][:600],'answer':''})
     _last_worker=time.monotonic()
     return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':bool(job['case_id'] and any(x.get('source_kind','private_case')=='private_case' for x in job['sources'])),
       'sources':[{'ref':f'S{i+1}','content':x['content'],'source_kind':x.get('source_kind','private_case'),'title':x.get('filename',''),'locator':x.get('source_reference','')} for i,x in enumerate(job['sources'])],'history':history if not job['case_id'] or any(x.get('source_kind','private_case')=='private_case' for x in job['sources']) else []}})
 
 def checked_answer(answer,sources,question,failed):
+    answer=shared.clean_generated(answer)
     if failed or not answer.strip() or len(answer)>10000:
         return ('retrieved' if sources else 'unavailable',fallback(question,sources,'failed'))
     if sources:
         refs=re.findall(r'\[S(\d+)\]',answer)
-        if not refs or any(len(n)>3 or not 1<=int(n)<=len(sources) for n in refs):
+        if not refs or any(len(n)>3 or not 1<=int(n)<=len(sources) for n in refs) or not shared.acceptable_explanation(answer,sources,question):
             return 'retrieved',fallback(question,sources,'failed')
         return 'draft',answer.strip()
     # Never display synthetic legal sources in general conversation.

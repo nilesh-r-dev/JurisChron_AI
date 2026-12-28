@@ -45,9 +45,19 @@ ACTS={
  'SCSTAct':r'(?:sc[/ &]+st|scheduled castes and scheduled tribes)(?: prevention of atrocities)? act',
 }
 LEGAL=re.compile(r'\b(?:law|legal|statute|act|section|article|judgments?|precedents?|ipc|bns|bnss|crpc|cpc|bsa|constitution|court|contract|property dispute|bail|fundamental rights|penalty|punishment|cheque (?:dishonou?r|bounce)|traffic rules?|driving rules?|road traffic|motor vehicles?|fundamental duties|constitutional rights)\b|कायदा|कलम|धारा|न्यायालय',re.I)
+NAMED_JUDGMENT=re.compile(r'\b[\w.]+\s+(?:v\.|vs\.?|versus)\s+[\w.]+',re.I)
 FOLLOW=re.compile(r'\b(?:above|previous|again|simpler|simple way|that|this|why|explain more|tell more)\b',re.I)
 NUMBER=r'([1-9][0-9]{0,2}[a-z]{0,3})(?![a-z0-9])'
 MARK=r'(?:sections?|sec\.?|articles?|art\.?)'
+REF_LIST=re.compile(MARK+r'\s*'+NUMBER+r'((?:\s*(?:,|and|or|&|versus|vs\.?)\s*'+NUMBER+r')*)',re.I)
+
+def listed_numbers(q):
+    result=[]
+    for m in REF_LIST.finditer(q):
+        result.append(m.group(1).upper())
+        if m.group(2):
+            result.extend(n.upper() for n in re.findall(NUMBER,m.group(2),re.I))
+    return list(dict.fromkeys(result))
 PUBLIC_WHERE="""s.status='published' AND s.published_at IS NOT NULL
  AND s.studio_metadata->>'kind'='public_index' AND s.source_type IN ('law','judgment')
  AND EXISTS(SELECT 1 FROM jc_cloud.workspace_admins a WHERE a.user_id=s.created_by)"""
@@ -74,14 +84,35 @@ def exact_ref(q):
         for pat in (p+r'[ ,]*(?:(?:18|19|20)\d{2}\b[ ,]*)?(?:'+MARK+r'\s*)?'+NUMBER,
                     MARK+r'\s*'+NUMBER+r'\s*(?:of\s+(?:the\s+)?)?'+p):
             refs.extend((a,m.group(1).upper()) for m in re.finditer(pat,q,re.I))
-    explicit=[m.group(1).upper() for m in re.finditer(MARK+r'\s*'+NUMBER,q,re.I)]
+    explicit=listed_numbers(q)
     if len(acts)==1:refs.extend((acts[0],n) for n in explicit)
-    elif not acts and re.search(r'\barticles?\s*'+NUMBER,q,re.I):
+    elif not acts and re.search(r'\b(?:articles?|art\.?)\s*'+NUMBER,q,re.I) and not re.search(r'\b(?:sections?|sec\.?)\s*'+NUMBER,q,re.I):
         refs.extend(('Constitution',n) for n in explicit)
     refs=list(dict.fromkeys(refs))
     if len(refs)==1 and len(acts)<=1:return refs[0]
     if refs or explicit:return False
     return None
+
+def reference_topics(q):
+    """Resolve comparisons only where each statute is named or shared explicitly."""
+    whole=exact_ref(q)
+    if whole:return [whole]
+    acts=act_names(q)
+    if len(acts)>1:
+        parts=re.split(r'\b(?:and|versus|vs\.?|compared (?:with|to))\b|;',q,flags=re.I)
+        refs=[exact_ref(p) for p in parts]
+        if len(parts)>1 and all(refs):
+            return list(dict.fromkeys(refs))
+        return []
+    numbers=listed_numbers(q)
+    if len(numbers)>1 and (len(acts)==1 or (not acts and re.search(r'\b(?:articles?|art\.?)\s*'+NUMBER,q,re.I) and not re.search(r'\b(?:sections?|sec\.?)\s*'+NUMBER,q,re.I))):
+        return [(acts[0] if acts else 'Constitution',n) for n in numbers]
+    return []
+
+def canonical_question(act,number):
+    names={'Constitution':'Constitution of India','ContractAct':'Indian Contract Act','TransferOfPropertyAct':'Transfer of Property Act','NegotiableInstrumentsAct':'Negotiable Instruments Act','LimitationAct':'Limitation Act','SpecialMarriageAct':'Special Marriage Act','HinduSuccessionAct':'Hindu Succession Act','SCSTAct':'SC ST Act','ArbitrationAct':'Arbitration Act','DomesticViolenceAct':'Domestic Violence Act','ITAct':'Information Technology Act','RTIAct':'Right to Information Act','NDPSAct':'NDPS Act','POCSOAct':'POCSO Act','LegalServicesAct':'Legal Services Authorities Act','SaleOfGoodsAct':'Sale of Goods Act'}
+    name=names.get(act) or re.sub(r'(?<=[a-z])(?=[A-Z])',' ',act)
+    return ('Article ' if act=='Constitution' else 'Section ')+number+' of '+name
 
 def words(q):
     for a in act_names(q):q=re.sub(r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)',' ',q,flags=re.I)
@@ -89,7 +120,7 @@ def words(q):
                               if 2<=len(w)<=60 and w.casefold() not in STOP and w.casefold() not in QUERY_FILLER))[:12]
 
 # Retrieval should match the subject, not instructions about answer length.
-QUERY_FILLER=set("detail details detailed exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question".split())
+QUERY_FILLER=set("detail details detailed exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question versus vs judgement ruling verdict holding".split())
 TOPIC_TRAFFIC=re.compile(r'\b(?:traffic rules?|driving rules?|road traffic rules?)\b',re.I)
 
 def topic(question):
@@ -109,7 +140,7 @@ def topic(question):
     return None
 
 def is_legal(question):
-    return bool(LEGAL.search(question) or act_names(question) or exact_ref(question) or topic(question))
+    return bool(LEGAL.search(question) or NAMED_JUDGMENT.search(question) or act_names(question) or exact_ref(question) is not None or topic(question))
 
 OVERVIEW_TERMS=set("define definition meaning means full form stands stand introduction introduce overview brief briefly basics basic summary summarize summarise detail details explain describe".split())
 
@@ -137,44 +168,122 @@ def clip(body,terms,exact=False):
     at=max(0,min(hits)-250) if hits else 0
     return ('…' if at else '')+body[at:at+1800]+('…' if at+1800<len(body) else '')
 
-def unlabelled_provision(c,act,number):
-    """Recover a missing locator only from the same approved statute's page text.
+# A provision heading is not simply any number at the start of a line.
+HEADING_PREFIX=r'^[ \t]*(?:[*†‡§\uf000-\uf8ff]+[ \t]*)?(?:[0-9]{1,2}\[[ \t]*)?'
+HEADING=re.compile(HEADING_PREFIX+r'([1-9][0-9]{0,4}[A-Z]{0,3})[ \t]*\.[ \t]*',re.M|re.I)
+HEADING_DASH=re.compile(r'[.\]”"’)]\s*[-–—―]+|\s[–—―]+\s*')
+CONTENTS_LINE=re.compile(r'^\s*(?:[Aa][Rr][Rr][AaEe][Nn][Gg][Ee]?\s*[Mm][Ee][Nn][Tt]\s+OF\s+.*|(?:S\s*E\s*C\s*T\s*I\s*O\s*N\s*S|A\s*R\s*T\s*I\s*C\s*L\s*E\s*S)|(?:TABLE OF )?CONTENTS|(?:[A-Z ]*APPENDIX\s+[IVX]+)|LIST OF AMENDING ACTS|THE SCHEDULE|Description of suit.*Period of limitation)\s*$',re.I|re.M)
+FOOTNOTE=re.compile(r'^\s*\d{1,2}\.\s*(?:Ins\.|Subs\.|Rep\.|Omitted|Substituted|Inserted|See\s|Vide\s|Added\s|Amended\s|Clause\s|The words\s|The figures\s)',re.I)
+REPEALED=re.compile(r'^\s*\[[^\]\n]{0,180}(?:Repealed|Omitted)\.?\]',re.I)
 
-    PDF extractors sometimes prefix a provision with footnote markers. Match
-    an actual line-start heading, not a mention elsewhere, and reject contents
-    pages and appendices. No public/private scope or stored data changes.
-    """
-    prefix=r'^[ \t]*(?:[*†‡§\uf000-\uf8ff]+[ \t]*)?(?:[0-9]{1,2}\[[ \t]*)?'
-    heading=re.compile(prefix+re.escape(number)+r'\.[ \t]+',re.I|re.M)
-    sql_pattern=r'(?n)^[[:blank:]]*[[:punct:]†‡]*(?:[0-9]{1,2}\[)?[[:blank:]]*'+re.escape(number)+r'\.[[:blank:]]+'
-    c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
+def page_is_index(body):
+    return bool(CONTENTS_LINE.search(body[:900]))
+
+def provision_heading(text,m):
+    # Use only the heading's first 320 chars, not another section's wording.
+    tail=text[m.end():m.end()+320]
+    nxt=HEADING.search(tail)
+    if nxt:tail=tail[:nxt.start()]
+    if FOOTNOTE.match(m.group()+tail):return False
+    return bool(HEADING_DASH.search(tail) or REPEALED.match(tail))
+
+def clean_pdf(text):
+    """Remove standalone extraction furniture without altering legal wording."""
+    text=re.sub(r'[\uf000-\uf8ff\u00ad]+','',str(text or ''))
+    kept=[]
+    for line in text.splitlines():
+        stripped=line.strip()
+        if not stripped:continue
+        if re.fullmatch(r'\d{1,4}',stripped):continue
+        if re.fullmatch(r'(?:\d+\s+)?THE CONSTITUTION OF INDIA(?:\s+\d+)?',stripped,re.I):continue
+        if re.fullmatch(r'\(Part\s+[IVXLCDM]+[^)]*\)',stripped,re.I):continue
+        # Do not drop amendment annotations: they may establish when a rule changed.
+        kept.append(stripped)
+    return '\n'.join(kept)
+
+def provision_slice(text,number):
+    if page_is_index(text):return None,None
+    if corrupted_label({'content':text},number):return None,None
+    headings=[m for m in HEADING.finditer(text) if provision_heading(text,m)]
+    match=next((m for m in headings if m.group(1).upper()==number.upper()),None)
+    # A PDF superscript can fuse with a section number, e.g. "266A" for
+    # section 66A. Only correct it when the same page contains the matching
+    # numbered footnote explicitly naming that section/article.
+    note=None
+    if not match:
+        for m in headings:
+            raw=m.group(1).upper()
+            if not raw.endswith(number.upper()):continue
+            prefix=raw[:-len(number)]
+            if not re.fullmatch(r'[1-9]\d?',prefix):continue
+            footnote=re.search(r'^\s*'+prefix+r'\.\s*(?:Section|Article)\s+'+re.escape(number)+r'\b[^\n]*(?:\n[^\n]*)?',text,re.I|re.M)
+            if footnote:
+                match=m;note=footnote.group().strip();break
+    if not match:return None,None
+    base=int(re.match(r'\d+',number).group())
+    # Stop at a later actual heading; a sequential number above 30 is also
+    # a safe boundary even when its own text is a brief heading only.
+    end=next((m.start() for m in HEADING.finditer(text) if m.start()>match.start()
+              and int(re.match(r'\d+',m.group(1)).group())>=base
+              and (provision_heading(text,m) or (base>30 and int(re.match(r'\d+',m.group(1)).group())==base+1))),None)
+    body=number+'. '+text[match.end():end]
+    if note and note not in body:body+='\n'+note
+    if len(clean_pdf(body))<25 and not REPEALED.search(text[match.end():]):return None,None
+    return body,end
+
+def corrupted_label(row,number):
+    """Reject a labelled row whose apparent number is a fused superscript.
+    The next independently numbered heading must actually be the lower
+    suffix's successor, or a same-page footnote must explicitly say so."""
+    headings=[m for m in HEADING.finditer(row['content']) if provision_heading(row['content'],m)]
+    at=next((i for i,m in enumerate(headings) if m.group(1).upper()==number.upper()),None)
+    if at is None:return False
+    for cut in (1,2):
+        suffix=number[cut:]
+        if not re.fullmatch(NUMBER,suffix,re.I):continue
+        if not re.fullmatch(r'[1-9]\d?',number[:cut]):continue
+        b=int(re.match(r'\d+',suffix).group())
+        if at+1<len(headings):
+            next_no=headings[at+1].group(1).upper()
+            next_base=int(re.match(r'\d+',next_no).group())
+            if next_base==b and next_no>suffix or next_base==b+1:
+                return True
+    return False
+
+def unlabelled_provision(c,act,number):
+    """Recover missing locators from the exact approved statute, not other Acts."""
+    sql_pattern=r'(?n)^[[:blank:]]*[[:punct:]†‡]*(?:[0-9]{1,2}\[?)?[[:blank:]]*'+re.escape(number)+r'[[:blank:]]*\.[[:blank:]]*'
+    # Next page is the same approved source and a strictly adjacent page.
+    # Used only when a real provision began before the page boundary.
+    select=SELECT.replace('k.content\n FROM',"""k.content,
+        (SELECT n.content FROM jc_cloud.knowledge_chunks n
+         WHERE n.source_id=k.source_id AND n.chunk_no=k.chunk_no+1
+           AND n.locator LIKE 'PDF page %%' LIMIT 1) AS next_content
+         FROM""")
+    c.execute(select+PUBLIC_WHERE+""" AND s.source_type='law'
         AND lower(s.studio_metadata->>'legacy_id')=lower(%s)
         AND k.locator LIKE 'PDF page %%' AND k.content ~* %s
-        ORDER BY k.chunk_no LIMIT 16""",(act+'.pdf',sql_pattern))
+        ORDER BY k.chunk_no LIMIT 48""",(act+'.pdf',sql_pattern))
     result=[]
     for row in c.fetchall():
-        text=row['content']
-        if re.search(r'^\s*(?:ARTICLES\s+)?CONTENTS\b|^\s*[A-Z ]*APPENDIX\s+[IVX]+\b',text[:480],re.I|re.M):
-            continue
-        m=heading.search(text)
-        if not m:continue
-        body=number+'. '+text[m.end():]
-        # End at the next independently numbered provision, not a paragraph
-        # or short footnote numbered 1, 2, etc.
-        base=re.match(r'(\d+)',number)
-        if base:
-            n=int(base.group(1))
-            next_heading=re.search(prefix+r'(?:'+str(n)+r'[A-Z]{1,3}|'+str(n+1)+r'[A-Z]{0,3})\.[ \t]+',body[1:],re.I|re.M)
-            if next_heading:
-                # Do not mistake an alphanumeric child of the requested
-                # number for the requested article (e.g. 21A vs 21).
-                body=body[:next_heading.start()+1]
-        if len(body)<105 or not re.search(r'\b(?:shall|may|means|must|entitled|notwithstanding|where|whoever|every|provided|no person|is hereby)\b',body,re.I):
-            continue
+        if not official(row.get('source_url')):continue
+        body,end=provision_slice(row['content'],number)
         page=re.fullmatch(r'PDF page (\d+)',row['source_reference'] or '')
-        if not page:continue
-        result.append(dict(row,content=body,source_reference=('Article ' if act=='Constitution' else 'Section ')+number+' · PDF page '+page.group(1)))
-        if len(result)>=3:break
+        if not body or not page:continue
+        label=('Article ' if act=='Constitution' else 'Section ')+number
+        r={k:v for k,v in row.items() if k!='next_content'}
+        result.append(dict(r,content=body,source_reference=label+' · PDF page '+page.group(1)))
+        # A continuation does not become an entire unrelated page. Keep its
+        # original page citation, stop at the next actual section/schedule.
+        nxt=row.get('next_content')
+        if end is None and nxt and not page_is_index(nxt) and len(clean_pdf(body))<4200:
+            boundary=next((m.start() for m in HEADING.finditer(nxt) if provision_heading(nxt,m)),None)
+            continuation=clean_pdf(nxt[:boundary])
+            if len(continuation)>=45:
+                result.append(dict(r,chunk_no=row['chunk_no']+1,content=nxt[:boundary],
+                                   source_reference=label+' · PDF page '+str(int(page.group(1))+1)))
+        # First actual heading, not a later duplicate quotation.
+        break
     return result
 
 def article_370_declaration(c):
@@ -197,11 +306,39 @@ def article_370_declaration(c):
         result.append(dict(row,content=body,source_reference='Article 370 — Declaration C.O. 273 · PDF page '+page.group(1)))
     return result[:1]
 
+def named_judgment_rows(c,terms):
+    """For a precise case title, retain the opening and concluding pages,
+    rather than assuming the first keyword hit contains the actual holding."""
+    if len(terms)<2:return []
+    sql="""WITH ranked AS ("""+SELECT+PUBLIC_WHERE+"""
+        AND s.source_type='judgment' AND k.locator LIKE 'PDF page %%'
+        AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)
+        ) SELECT * FROM (
+          SELECT ranked.*,row_number() OVER(PARTITION BY source_id ORDER BY chunk_no) AS first_rank,
+             row_number() OVER(PARTITION BY source_id ORDER BY chunk_no DESC) AS last_rank
+          FROM ranked
+        ) p WHERE first_rank<=2 OR last_rank<=3
+        ORDER BY source_id,CASE WHEN first_rank=1 THEN 0 ELSE 1 END,last_rank ASC LIMIT 8"""
+    c.execute(sql,(' '.join(terms),))
+    return [dict(r) for r in c.fetchall()]
+
 def search(c,question,mode='all'):
     """Return source dictionaries with public source identity, not document IDs."""
     ref=exact_ref(question) if mode!='judgment' else None
     if ref is False:return []
     terms=words(question)
+    if mode!='law' and ref is None and NAMED_JUDGMENT.search(question):
+        named=named_judgment_rows(c,terms)
+        matched=[dict(r,source_kind='public_judgment',
+                      page_no=int(re.search(r'PDF page (\d+)',r['source_reference']).group(1)),
+                      content=('…'+r['content'][-1800:] if r.get('last_rank',9)<=3 and len(r['content'])>1800 else clip(r['content'],terms)))
+                 for r in named if official(r.get('source_url')) and clean_pdf(r.get('content'))
+                 and re.fullmatch(r'PDF page \d+',r.get('source_reference') or '')]
+        if matched:
+            for r in matched:
+                for key in ('source_type','first_rank','last_rank'):r.pop(key,None)
+            return matched
+        if mode=='all':mode='judgment'
     overview=overview_act(question) if mode!='judgment' and ref is None else None
     mapped=topic(question) if mode!='judgment' and ref is None else None
     params=[]
@@ -216,9 +353,9 @@ def search(c,question,mode='all'):
         sql+=" AND s.source_type='law' AND lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE ANY(%s) ORDER BY k.chunk_no LIMIT 8"
         params=[act+'.pdf',['Section '+n+' · PDF page %' for n in numbers]]
     elif overview:
-        # Statute-name-only questions retrieve a verified introductory page.
-        # IPC overview also retrieves BNS repeal/savings, rather than presenting IPC as universally current law.
-        sql+=" AND s.source_type='law' AND ((lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator='PDF page 1')"
+        # Retrieve the Act's own introduction rather than a table of contents
+        # or a title-only first page. Keep the first substantive page.
+        sql+=" AND s.source_type='law' AND ((lower(s.studio_metadata->>'legacy_id')=lower(%s) AND k.locator LIKE 'PDF page %%' AND k.content ~* 'BE[[:space:]]+it[[:space:]]+enacted|An[[:space:]]+Act[[:space:]]+to|WE,[[:space:]]+THE[[:space:]]+PEOPLE[[:space:]]+OF[[:space:]]+INDIA')"
         params=[overview+'.pdf']
         if overview=='IPC':
             sql+=" OR (lower(s.studio_metadata->>'legacy_id')='bns.pdf' AND k.locator LIKE 'Section 358 · PDF page %%')"
@@ -240,6 +377,10 @@ def search(c,question,mode='all'):
         params.append(' '.join(terms))
     c.execute(sql,tuple(params))
     rows=c.fetchall()
+    # Discard empty page fragments and non-official links before deciding
+    # whether a labelled provision was found.
+    rows=[r for r in rows if official(r.get('source_url')) and clean_pdf(r.get('content')) and
+          not page_is_index(r['content']) and (not ref or not corrupted_label(r,ref[1]))]
     ni138=(ref==('NegotiableInstrumentsAct','138') or mapped==('NegotiableInstrumentsAct',('138',)))
     if not rows and ni138:
         c.execute(SELECT+PUBLIC_WHERE+""" AND s.source_type='law'
@@ -247,8 +388,20 @@ def search(c,question,mode='all'):
             AND k.locator='PDF page 28' AND k.content ~ %s ORDER BY k.chunk_no LIMIT 1""",
             (r'(?in)^[[:space:]]*138[.][[:space:]]+Dishonour of cheque',))
         rows=c.fetchall()
-    if not rows and ref and not ni138:
+    if not rows and ref:
         rows=unlabelled_provision(c,*ref)
+    if mapped:
+        # A mapped overview must cover every available provision, not just
+        # whichever one happens to have the first eight indexed chunks.
+        label='Article' if mapped[0]=='Constitution' else 'Section'
+        groups=[]
+        for n in mapped[1]:
+            matched=[r for r in rows if (r['source_reference'] or '').startswith(label+' '+n+' ·')]
+            # Preserve the existing specially verified NI page.
+            if ni138 and not matched:matched=rows
+            if not matched:matched=unlabelled_provision(c,mapped[0],n)
+            groups.append(matched)
+        rows=[group[i] for i in range(3) for group in groups if i<len(group)][:8]
     # The original text alone is misleading for Article 370. Include the
     # operative declaration from this same approved official source.
     if ref==('Constitution','370'):
@@ -290,7 +443,7 @@ def search(c,question,mode='all'):
             title=set(re.findall(r'[^\W_]+',r['filename'].casefold()))
             local=max((len(q & set(re.findall(r'[^\W_]+',p.casefold()))) for p in sentences(content)),default=0)
             return 3*len(q & tok)+2*local+2*len(q & title)
-        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url'])]
+        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url']) and not page_is_index(r['content'])]
         counts={};ranked=[]
         while remaining and len(ranked)<8:
             best=max(remaining,key=lambda x:(x[2]-1.5*counts.get(x[1]['source_id'],0),-x[0]))
@@ -316,18 +469,99 @@ def search(c,question,mode='all'):
     # When explaining a specific IPC provision, also retrieve the approved
     # repeal/savings provision if present. Never replace an absent IPC section
     # with an unrelated source or infer current applicability.
-    if ref and ref[0]=='IPC' and out:
-        out.extend(search(c,'BNS Section 358','law')[:max(0,8-len(out))])
+    repeal={'IPC':'BNS Section 358','CrPC':'BNSS Section 531','IEA':'BSA Section 170'}
+    old_act=ref[0] if ref else overview
+    if old_act in repeal and out and not (old_act=='IPC' and overview=='IPC'):
+        out.extend(search(c,repeal[old_act],'law')[:max(0,8-len(out))])
     return out
 
 def public_locator(reference):
     """Short public citation label; never modify stored retrieval metadata."""
     return re.sub(r'(?:\s*[·—–,:-]\s*)?\bPDF\s+page\s+\d+\s*$', '', str(reference or ''), flags=re.I).strip()
 
+def clean_generated(text):
+    """Normalize obvious extraction artifacts, not factual legal content."""
+    text=re.sub(r'[\uf000-\uf8ff\u00ad]+','',str(text or ''))
+    kept=[]; seen=set()
+    for line in text.splitlines():
+        v=line.strip()
+        if re.fullmatch(r'(?:\d+\s+)?THE CONSTITUTION OF INDIA(?:\s+\([^)]*\))?',v,re.I):continue
+        if re.fullmatch(r'(?:PDF\s+)?Page\s+\d+(?:\s+of\s+\d+)?',v,re.I):continue
+        if re.fullmatch(r'(?:\*\*)?(?:From your saved knowledge|Relevant legal source excerpts|Text from the indexed library)(?:\*\*)?[: ]*',v,re.I):continue
+        key=re.sub(r'\s+',' ',v).casefold()
+        if len(key)>55 and key in seen:continue
+        if len(key)>55:seen.add(key)
+        kept.append(line)
+    return '\n'.join(kept).strip()
+
+def acceptable_explanation(text,sources,question):
+    """Reject large verbatim dumps, except an explicit request for exact text.
+    This is a format check, not proof that every model claim is legally correct."""
+    if re.search(r'\b(?:verbatim|exact (?:wording|text)|full (?:wording|text)|quote (?:the |this )?(?:article|section|provision))\b',question,re.I):
+        return True
+    answer_tokens=re.findall(r'[^\W_]+',text.casefold())
+    if len(answer_tokens)<65 or not sources:return True
+    # Measure coverage by long exact-source sequences; ordinary legal terms
+    # and short direct quotations do not trigger this check.
+    shingles=set()
+    n=12
+    for source in sources:
+        tokens=re.findall(r'[^\W_]+',source.get('content','').casefold())
+        shingles.update(tuple(tokens[i:i+n]) for i in range(max(0,len(tokens)-n+1)))
+    copied=set()
+    for i in range(len(answer_tokens)-n+1):
+        if tuple(answer_tokens[i:i+n]) in shingles:copied.update(range(i,i+n))
+    return len(copied)/len(answer_tokens)<0.72
+
+def repeal_notice(question,sources):
+    """Evidence-backed status note when a question concerns a replaced code."""
+    asked=act_names(question)
+    by_act={'IPC':('Bharatiya Nyaya Sanhita','358','Indian Penal Code'),
+            'CrPC':('Bharatiya Nagarik Suraksha Sanhita','531','Code of Criminal Procedure'),
+            'IEA':('Bharatiya Sakshya Adhiniyam','170','Indian Evidence Act')}
+    notices=[]
+    for act,(successor,number,old) in by_act.items():
+        if act not in asked:continue
+        for i,source in enumerate(sources,1):
+            if (source.get('filename','').casefold()==successor.casefold()
+                and (source.get('source_reference') or '').startswith('Section '+number+' ·')
+                and re.search(re.escape(old)+r'.{0,120}\bis hereby repealed\b',re.sub(r'\s+',' ',source.get('content','')),re.I)):
+                notices.append(f'{old} was repealed by section {number} of the {successor}, subject to the applicable savings provisions. [S{i}]')
+                break
+    return ' '.join(notices)
+
+def omission_notice(question,sources):
+    ref=exact_ref(question)
+    if not ref:return ''
+    label=('Article' if ref[0]=='Constitution' else 'Section')+' '+ref[1]
+    for i,source in enumerate(sources,1):
+        if not (source.get('source_reference') or '').startswith(label+' ·'):continue
+        body=clean_pdf(source.get('content',''))
+        # Requires an annotation at the provision's own heading, not a
+        # mention of another omitted provision elsewhere in the page.
+        m=re.match(r'^(?:\d{1,2}\[)?'+re.escape(ref[1])+r'\s*\.\s*\[(?P<title>[^\]\n]{1,240})\]\s*[.\-—–―]*\s*(?P<note>(?:Omitted\b|Repealed\b|Rep\.)[^\n]*(?:\n[^\n]*)?)?',body,re.I)
+        if not m:continue
+        title=m.group('title').strip()
+        note=m.group('note') or ''
+        if not (re.fullmatch(r'(?:Omitted|Repealed)\.?',title,re.I) or note):continue
+        status='repealed' if re.search(r'\brepealed\b|^Rep\.',title+' '+note,re.I) else 'omitted'
+        result=f'**{label}** is marked {status} in the retrieved version of the {safe_md(source["filename"])}. It should not be presented as an operative provision. [S{i}]'
+        if note:result+='\n\n'+format_status_note(note,i)
+        if re.search(r'\bstruck down\b',body,re.I):
+            annotation=re.search(r'^[^\n]*\bstruck down\b[^\n]*(?:\n[^\n]*)?',body,re.I|re.M)
+            if annotation:result+='\n\n'+format_status_note(annotation.group(),i)
+        return result
+    return ''
+
+def format_status_note(text,i):
+    return 'The source notes: '+safe_md(trim(text,400))+f' [S{i}]'
+
 def answer(question,sources):
     if not sources:
         if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
         return 'No reliable matching legal source was found. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
+    omitted=omission_notice(question,sources)
+    if omitted:return omitted
     if exact_ref(question)==('Constitution','370'):
         normalized=[re.sub(r'\s+',' ',s.get('content','')) for s in sources]
         original=next((i for i,t in enumerate(normalized,1) if re.search(r'Temporary provisions with respect to the State of Jammu and Kashmir',t,re.I)),None)
@@ -344,7 +578,7 @@ def answer(question,sources):
                     f"- From 6 August 2019, the earlier clauses ceased to operate, except for the replacement wording applying all provisions of the Indian Constitution without modifications or exceptions to Jammu and Kashmir. [S{operative}]\n\n"
                     f"**In simple words:** Article 370 originally provided a special constitutional arrangement. The 2019 declaration ended that arrangement and made the full Constitution applicable. [S{operative}]")
     if overview_act(question)=='IPC':
-        ipc=next((i for i,s in enumerate(sources,1) if s.get('filename','').casefold()=='indian penal code' and s.get('source_reference')=='PDF page 1' and re.search(r'Indian Penal Code',s.get('content',''),re.I)),None)
+        ipc=next((i for i,s in enumerate(sources,1) if s.get('filename','').casefold()=='indian penal code' and re.search(r'Indian Penal Code',s.get('content',''),re.I)),None)
         bns=next((i for i,s in enumerate(sources,1) if 'bharatiya nyaya sanhita' in s.get('filename','').casefold() and (s.get('source_reference') or '').startswith('Section 358 ·') and re.search(r'Indian Penal Code.*?repealed',s.get('content',''),re.I|re.S)),None)
         if ipc and bns:
             return (f"IPC stands for the Indian Penal Code, 1860. It was India's general criminal code, covering offences and punishments. [S{ipc}]\n\n"
@@ -352,9 +586,9 @@ def answer(question,sources):
                     "Which law applies depends on the dates and circumstances. Check the applicable provision and commencement date.")
     terms=set(words(question))
     exact=bool(exact_ref(question) or topic(question))
-    excerpts=[]
+    excerpts=[];seen=set()
     for i,s in enumerate(sources,1):
-        body=s.get('content','')
+        body=clean_pdf(s.get('content',''))
         parts=sentences(complete_text(body))
         if exact or not parts:
             passage=trim(body,850)
@@ -365,6 +599,9 @@ def answer(question,sources):
         heading=safe_md(s['filename'])
         locator=public_locator(s.get('source_reference'))
         if locator:heading+=' — '+safe_md(locator)
+        key=re.sub(r'\s+',' ',passage).casefold()
+        if not key or key in seen:continue
+        seen.add(key)
         excerpts.append(f"- **{heading}:** {safe_md(passage)} [S{i}]")
     return ('### Relevant legal source excerpts\n\n'+'\n\n'.join(excerpts)+
             '\n\nOpen the cited sources for the complete wording, amendments and context. These excerpts are not a determination of liability.')
@@ -380,23 +617,28 @@ def chat_answer(question,sources):
     result=answer(question,sources)
     if not result.startswith('### Relevant legal source excerpts'):
         return result
-    lines=[]
+    lines=[]; seen=set()
     terms=set(words(question))
     for i,source in enumerate(sources,1):
         body=source.get('content','')
         # Remove standalone page headers and stray PDF glyphs only in the
         # rendered snippet; the full evidence and source locators stay intact.
-        body=re.sub(r'^\s*(?:\d+\s+)?THE CONSTITUTION OF INDIA[^\n]*\n|^\s*APPENDIX\s+[IVX]+[^\n]*\n', '', body,flags=re.I|re.M)
-        body=re.sub(r'[\uf000-\uf8ff]+','',body)
+        body=clean_pdf(body)
+        body='\n'.join(line for line in body.splitlines() if not FOOTNOTE.match(line)
+                       and not re.match(r'^APPENDIX\s+[IVX]+\b',line,re.I))
         parts=sentences(complete_text(body))
         if not parts:continue
         ranked=sorted(enumerate(parts),key=lambda x:(-len(terms & set(words(x[1]))),x[0]))
         snippet=trim(ranked[0][1],340)
-        if not snippet:continue
+        if not snippet or snippet.casefold() in seen:continue
+        seen.add(snippet.casefold())
         label=source.get('filename','Legal source')
         locator=public_locator(source.get('source_reference'))
         if locator:label+=' — '+locator
         lines.append(f"- **{safe_md(label)}:** {safe_md(snippet)} [S{i}]")
         if len(lines)>=3:break
     if not lines:return 'A matching legal source was found. Open Sources for the provision; a reliable plain-language explanation is not available.'
-    return ('### Key source points\n\n'+'\n'.join(lines)+'\n\nA generated explanation is unavailable; open Sources for the complete provisions.')
+    note=repeal_notice(question,sources)
+    return ('### Key source points\n\n'+'\n'.join(lines)+
+            ('\n\n**Legal status:** '+note if note else '')+
+            '\n\nA generated explanation is unavailable; open Sources for the complete provisions.')
