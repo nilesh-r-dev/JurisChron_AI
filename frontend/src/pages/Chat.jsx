@@ -8,10 +8,12 @@ import {
   Scale,
   Send,
   Paperclip,
-  FolderOpen
+  FolderOpen,
+  ArrowUpRight
 } from "lucide-react";
 
 import ChatMessage from "../components/ChatMessage";
+import "./ChatWelcome.css";
 
 export default function Chat() {
   const member=useMemberWorkspace();
@@ -83,15 +85,17 @@ export default function Chat() {
       <section className="conversation" id="jc-conversation">
 
         {ui.messages.length === 0 && !ui.pending && (
-          <div className="welcome">
-            <BrandLogo large />
-
-            <h1>How can I help you today?</h1>
-
-            <p>
-              Ask legal questions, analyze documents,
-              research judgments or explore general knowledge.
-            </p>
+          <div className="welcome jc-royal-welcome">
+            <div className="jc-welcome-hero">
+              <div className="jc-welcome-content">
+                <BrandLogo large />
+                <h1>How can I help <em>you today?</em></h1>
+                <p>
+                  Ask legal questions, analyze documents,
+                  research judgments or explore general knowledge.
+                </p>
+              </div>
+            </div>
 
             <div className="examples">
               {examples.map(question => (
@@ -100,7 +104,7 @@ export default function Chat() {
                   disabled={ui.busy || ui.waiting}
                   onClick={() => ui.send(question, ui.cloud&&ui.aiProvider==="groq")}
                 >
-                  {question}
+                  <span>{question}</span><ArrowUpRight size={16} aria-hidden="true"/>
                 </button>
               ))}
             </div>

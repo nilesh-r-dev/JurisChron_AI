@@ -1,6 +1,8 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
+import PublicLanding, { EntranceBrand } from './PublicLanding.jsx'
+import { initialEntranceView, showPublicEntrance } from './entranceState.js'
 const OriginalWorkspace = lazy(() => import('./OriginalContext.jsx'))
 import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword } from './client.js'
 
@@ -18,8 +20,22 @@ function stripCallback() { history.replaceState(null, '', location.pathname) }
 function Heading({title,subtitle,icon:Icon=LockKeyhole}) {
   return <><div className="jc-auth-symbol"><Icon size={25}/></div><h2>{title}</h2><p className="jc-auth-sub">{subtitle}</p></>
 }
-function Shell({children}) {
-  return <div className="jc-auth-screen"><aside className="jc-auth-brand"><div className="jc-auth-wordmark"><span className="jc-auth-mark"><Scale size={29}/></span><div><strong>JurisChron AI</strong><small>Legal intelligence</small></div></div><div className="jc-auth-hero"><div className="jc-hero-graphic"><span className="jc-orbit"/><span className="jc-orbit jc-orbit-two"/><span className="jc-orbit jc-orbit-three"/><div className="jc-hero-glass"><Scale size={70}/></div></div><h1>Your legal workspace.</h1><p>Organize cases and documents in one private workspace.</p><div className="jc-trust-row"><span><ShieldCheck size={17}/>Verified email</span><span><FolderLock size={17}/>Private case files</span></div></div></aside><main className="jc-auth-main"><section className="jc-auth-card"><div className="jc-card-glow"/><div className="jc-auth-card-inner">{children}</div></section></main></div>
+function Shell({children,onHome}) {
+  return <div className="jc-auth-screen jc-royal-auth">
+    <aside className="jc-auth-brand">
+      <div className="jc-auth-brand-header">
+        <EntranceBrand onHome={onHome}/>
+        {onHome&&<button type="button" onClick={onHome} className="jc-auth-home"><ArrowLeft size={15}/> Home</button>}
+      </div>
+      <div className="jc-auth-hero">
+        <div className="jc-entrance-kicker"><span aria-hidden="true"/> Your intelligent legal workspace</div>
+        <h1>A clearer view<br/>of <em>every case.</em></h1>
+        <p>Bring your research, documents and case intelligence together in a workspace designed for the way you work.</p>
+        <div className="jc-trust-row"><span><ShieldCheck size={17}/>Verified email</span><span><FolderLock size={17}/>Private case files</span></div>
+      </div>
+    </aside>
+    <main className="jc-auth-main"><section className="jc-auth-card"><div className="jc-auth-card-inner">{children}</div></section></main>
+  </div>
 }
 function Password({value,setValue,label='Password',fresh=false}) {
   const [shown,setShown]=useState(false)
@@ -34,8 +50,8 @@ function safePassword(p,c) {
   if (p!==c) throw new Error('The passwords do not match.')
   if (p.length<15 || new TextEncoder().encode(p).length>72) throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
 }
-function Login({client,session,recovery,callbackError,callbackMessage,leaveRecovery}) {
-  const [mode,setMode]=useState(recovery?'reset':(pendingRecovery||(recoveryRequested&&callbackError))?'recoveryCode':pendingSignup?'signupCode':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState('')
+export function Login({client,session,recovery,callbackError,callbackMessage,leaveRecovery,initialMode,onHome}) {
+  const [mode,setMode]=useState(recovery?'reset':(pendingRecovery||(recoveryRequested&&callbackError))?'recoveryCode':pendingSignup?'signupCode':initialMode==='register'?'register':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState(callbackError||''),[message,setMessage]=useState(callbackMessage||'')
   const lock=useRef(false)
   function go(v){setMode(v);setPass('');setConfirm('');setCode('');setMessage('');setError('')}
@@ -87,7 +103,7 @@ function Login({client,session,recovery,callbackError,callbackMessage,leaveRecov
   }
   const reset=mode==='reset', register=mode==='register', forgot=mode==='forgot', recoveryCode=mode==='recoveryCode', signupCode=mode==='signupCode', isCode=recoveryCode||signupCode
   const title=reset?'Create new password':register?'Create your account':forgot?'Forgot password?':recoveryCode?'Verify recovery code':signupCode?'Verify your email':'Welcome back'
-  return <Shell><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset code.':recoveryCode?'Enter the newest code from your password-reset email.':signupCode?'Enter the newest signup verification code to activate your account.':'Sign in to your legal workspace.'}/>
+  return <Shell onHome={!busy&&(mode==='login'||mode==='register')?onHome:undefined}><Heading title={title} subtitle={reset?'Choose a new password for your verified account.':register?'Register an email address to begin.':forgot?'Receive a secure password-reset code.':recoveryCode?'Enter the newest code from your password-reset email.':signupCode?'Enter the newest signup verification code to activate your account.':'Sign in to your legal workspace.'}/>
     {(mode==='login'||register)&&<><button className="jc-auth-button jc-google" type="button" disabled={busy} onClick={google}><span className="jc-google-mark" aria-hidden="true">G</span>Continue with Google<ArrowRight size={18}/></button><div className="jc-divider"><span/>or use email<span/></div></>}
     <form className="jc-auth-form" onSubmit={submit}>
       {!reset&&<Email email={email} setEmail={setEmail}/>}
@@ -199,6 +215,9 @@ class WorkspaceRecovery extends Component {
 export default function App(){
   const [client,setClient]=useState(null),[session,setSession]=useState(null),[booting,setBooting]=useState(true),[error,setError]=useState(''),[authNotice,setAuthNotice]=useState(''),[resetMessage,setResetMessage]=useState(''),[recovery,setRecovery]=useState(false),[user,setUser]=useState(null),[profileError,setProfileError]=useState(''),[editing,setEditing]=useState(false),[retry,setRetry]=useState(0),[profileRetry,setProfileRetry]=useState(0)
   const recoveryFlag=useRef(false), callbackHandled=useRef(false)
+  const [authView,setAuthView]=useState(()=>initialEntranceView({callbackRequested,recoveryRequested,pendingRecovery,pendingSignup,pathname:location.pathname}))
+  function openAuth(view){setAuthView(view);window.scrollTo(0,0)}
+  function openHome(){setAuthNotice('');setResetMessage('');setAuthView(null);window.scrollTo(0,0)}
   useEffect(()=>{let cancelled=false,subscription;setBooting(true);setError('')
     cloudClient().then(async c=>{
       if(cancelled)return
@@ -256,10 +275,11 @@ export default function App(){
     }).catch(()=>{})
     return()=>{active=false}
   },[client,uid,user?.id,recovery])
-  async function logout(){if(!client)return;const {error}=await client.auth.signOut({scope:'local'});if(error){setProfileError('Sign out could not be completed. Retry.');return}setUser(null);setSession(null);setEditing(false);setAuthNotice('')}
+  async function logout(){if(!client)return;const {error}=await client.auth.signOut({scope:'local'});if(error){setProfileError('Sign out could not be completed. Retry.');return}setUser(null);setSession(null);setEditing(false);setAuthNotice('');setAuthView('login')}
   async function saveProfile(data){const s=await currentSession(client,uid);const d=await request('/api/auth/profile',{session:s,method:'PUT',json:data});if(d.user?.id!==uid)throw new Error('Account verification failed.');setUser(d.user);setEditing(false)}
   if(booting||error)return <Shell><Heading title={error?'Connection unavailable':'Connecting securely…'} subtitle={error||'Connecting to JurisChron.'}/>{error&&<button className="jc-auth-button jc-primary" onClick={()=>setRetry(n=>n+1)}>Retry connection <RefreshCw size={18}/></button>}</Shell>
-  if(recovery||!session)return <Login key={recovery?'recovery':'login'} client={client} session={session} recovery={recovery} callbackError={authNotice} callbackMessage={resetMessage} leaveRecovery={(message='')=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('');setResetMessage(message)}}/>
+  if(showPublicEntrance({session,recovery,authView,authNotice,resetMessage}))return <PublicLanding onSignIn={()=>openAuth('login')} onRegister={()=>openAuth('register')}/>
+  if(recovery||!session)return <Login key={recovery?'recovery':authView||'login'} initialMode={authView} onHome={!recovery&&!callbackRequested&&!recoveryRequested&&!pendingRecovery&&!pendingSignup?openHome:undefined} client={client} session={session} recovery={recovery} callbackError={authNotice} callbackMessage={resetMessage} leaveRecovery={(message='')=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('');setResetMessage(message)}}/>
   if(profileError||!user||user.id!==uid)return <Shell><Heading title={profileError?'Account verification needed':'Opening your workspace…'} subtitle={profileError||'Checking your verified account and private workspace.'}/>{profileError&&<button className="jc-auth-button jc-primary" onClick={()=>setProfileRetry(n=>n+1)}>Retry <RefreshCw size={18}/></button>}<button className="jc-text-button jc-back" onClick={logout}>Sign out</button></Shell>
   if(!user.profile||editing)return <Profile key={uid} client={client} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
   return <WorkspaceRecovery key={uid} uid={uid} onLogout={logout}><Suspense fallback={<Shell><Heading title="Opening your workspace…" subtitle="Loading JurisChron."/></Shell>}><OriginalWorkspace client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/></Suspense></WorkspaceRecovery>

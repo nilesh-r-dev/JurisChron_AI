@@ -1,0 +1,38 @@
+.welcome.jc-royal-welcome { max-width: 880px; margin: clamp(12px, 4vh, 45px) auto; }
+.jc-welcome-hero {
+  display: flex; align-items: center; min-height: 240px; isolation: isolate; overflow: hidden;
+  position: relative; padding: clamp(22px,4vw,36px); color: #f6f0e8; border: 1px solid #b79a6755; border-radius: 15px;
+  background: #0e1a2a;
+}
+.jc-welcome-hero::before {
+  content: ""; position: absolute; inset: 0; z-index: -2;
+  background: #0d1725 url('../assets/brand/legal-study.webp') right center / cover no-repeat;
+  transform-origin: 78% center; animation: jc-welcome-photo 1.2s ease-out both;
+}
+.jc-welcome-hero::after {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(90deg,#0a1322f0,#0c1727b0 52%,#0c172722 100%);
+}
+.jc-welcome-content { max-width: min(75%,470px); animation: jc-welcome-in .55s ease-out both; }
+.jc-royal-welcome .brand-logo-large { width: 51px; height: 51px; border-radius: 11px; border: 1px solid #d5b47755; filter: none; }
+.jc-royal-welcome .jc-welcome-hero h1 {
+  font-family: Georgia,'Times New Roman',serif; color: #f6f0e8; font-weight: 400;
+  font-size: clamp(30px,4.2vw,47px); line-height: 1.06; margin: 15px 0 12px; letter-spacing: -.035em;
+}
+.jc-royal-welcome .jc-welcome-hero h1 em { color: #e4c48e; font-weight: 400; }
+.jc-royal-welcome .jc-welcome-hero p { margin: 0; color: #d4dce7; font-size: 14px; line-height: 1.65; }
+.jc-royal-welcome .examples { margin-top: 18px; }
+.jc-royal-welcome .examples button { text-align: left; display:flex; align-items:center; justify-content:space-between; gap:10px; min-height: 65px; transition: border-color .2s, background .2s, transform .2s; }
+.jc-royal-welcome .examples button svg { flex-shrink: 0; color: var(--accent); }
+.jc-royal-welcome .examples button:hover:not(:disabled) { transform: translateY(-2px); background: var(--soft); }
+@keyframes jc-welcome-photo { from { transform:scale(1.04); opacity:.7; } to { transform:scale(1); opacity:1; } }
+@keyframes jc-welcome-in { from { transform:translateY(9px);opacity:0; } to { transform:translateY(0);opacity:1; } }
+@media(max-width: 760px) {
+  .jc-welcome-hero { min-height: 225px; padding: 20px; }
+  .jc-welcome-content { max-width: 94%; }
+  .jc-welcome-hero::after { background: linear-gradient(90deg,#0a1322e8,#0a1322a8); }
+  .jc-royal-welcome .examples { margin-top: 12px; gap: 8px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .jc-royal-welcome *, .jc-welcome-hero::before { animation: none!important; transition: none!important; }
+}
