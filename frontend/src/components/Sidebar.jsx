@@ -1,4 +1,6 @@
 import BrandLogo from "./BrandLogo";
+import { useRef } from "react";
+import { ResizeHandle, useWorkspaceLayout } from "../layouts/WorkspaceLayout";
 import { FileText, Calendar, BookOpen, BarChart3, Settings } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import {
@@ -18,8 +20,10 @@ export default function Sidebar({
   openChat,
   refresh, showLearning=true
 }) {
+  const {effective, change} = useWorkspaceLayout();
+  const navigation = useRef(null);
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" id="jc-workspace-sidebar">
 
       <div className="brand">
         <BrandLogo />
@@ -38,7 +42,7 @@ export default function Sidebar({
         New conversation
       </button>
 
-      <nav>
+      <nav ref={navigation} id="jc-workspace-navigation">
       {showLearning&&<NavLink to="/learning-studio">Learning Studio</NavLink>}
         <NavLink to="/" end>
           <MessageSquare size={18} />
@@ -60,6 +64,11 @@ export default function Sidebar({
 <NavLink to="/analytics"><BarChart3 size={18}/> Analytics</NavLink>
 <NavLink to="/settings"><Settings size={18}/> Settings</NavLink>
 </nav>
+
+      <ResizeHandle className="jc-sidebar-section-splitter" orientation="horizontal" label="Resize navigation and chat history"
+        controls="jc-workspace-navigation" value={effective.navHeight} min={80} max={effective.navMax}
+        getStartValue={() => navigation.current?.getBoundingClientRect().height ?? effective.navHeight}
+        onChange={value => change("navHeight", value)} onReset={() => change("navHeight", null)}/>
 
       <div className="history-heading">
         Chat History

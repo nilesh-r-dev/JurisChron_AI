@@ -1,5 +1,6 @@
 import { useMemberWorkspace } from "../hooks/useWorkspaceApi";
 import VoiceInput from "../components/VoiceInput";
+import { ResizeHandle, useWorkspaceLayout } from "../layouts/WorkspaceLayout";
 import BrandLogo from "../components/BrandLogo";
 import { useChat } from "../hooks/useChat";
 import { useEffect, useRef } from "react";
@@ -15,6 +16,9 @@ import ChatMessage from "../components/ChatMessage";
 export default function Chat() {
   const member=useMemberWorkspace();
   const ui = useChat();
+  const { effective, change } = useWorkspaceLayout();
+  const composer = useRef(null);
+  const input = useRef(null);
 
   const files = useRef(null);
   const bottom = useRef(null);
@@ -76,7 +80,7 @@ export default function Chat() {
         )}
       </div>
 
-      <section className="conversation">
+      <section className="conversation" id="jc-conversation">
 
         {ui.messages.length === 0 && !ui.pending && (
           <div className="welcome">
@@ -124,13 +128,24 @@ export default function Chat() {
 
         <form
           className="composer"
+          ref={composer}
           onSubmit={event => {
             event.preventDefault();
             ui.send(ui.question, ui.cloud);
           }}
         >
 
+          <ResizeHandle className="jc-chat-width-splitter" label="Resize chat width" controls="jc-conversation"
+            value={effective.chatWidth} min={320} max={effective.chatMax} scale={2}
+            getStartValue={() => composer.current?.getBoundingClientRect().width ?? effective.chatWidth}
+            onChange={value => change("chatWidth", value)} onReset={() => change("chatWidth", 850)}/>
+          <ResizeHandle className="jc-composer-height-splitter" orientation="horizontal" label="Resize message input"
+            controls="jc-message-input" value={effective.composerHeight} min={45} max={effective.composerMax} scale={-1}
+            getStartValue={() => input.current?.getBoundingClientRect().height ?? effective.composerHeight}
+            onChange={value => change("composerHeight", value)} onReset={() => change("composerHeight", 65)}/>
           <textarea
+            ref={input}
+            id="jc-message-input"
             aria-label="Your question"
             maxLength={ui.cloud?2000:undefined}
             placeholder="Ask anything..."

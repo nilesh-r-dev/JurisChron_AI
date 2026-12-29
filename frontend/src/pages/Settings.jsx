@@ -1,5 +1,6 @@
 import { Check, ChevronRight, LogOut, UserRound } from "lucide-react";
 import ThemePicker from "../components/ThemePicker";
+import { LayoutSettings } from "../layouts/WorkspaceLayout";
 import { useWorkspaceAccountActions } from "../components/AuthGate";
 import "./Settings.css";
 import { useState } from "react";
@@ -103,6 +104,8 @@ export default function Settings({ ui }) {
         <ThemePicker />
         <small>Your theme is saved in this browser.</small>
       </div>
+
+      <LayoutSettings />
 
       {!ui.cloud&&<div className="dashboard-panel">
 

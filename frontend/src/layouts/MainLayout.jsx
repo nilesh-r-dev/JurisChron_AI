@@ -1,10 +1,25 @@
 import { AccountControl } from "../components/AuthGate";
-import { Menu, Sun, Moon, Pencil, Trash2, X } from "lucide-react";
+import { Menu, Sun, Moon, Pencil, Trash2, X, PanelLeft } from "lucide-react";
 import Sidebar from "../components/Sidebar";
+import { WorkspaceLayout, useWorkspaceLayout, ResizeHandle } from "./WorkspaceLayout";
 
-export default function MainLayout({ ui, children }) {
+export default function MainLayout(props) {
+  return <WorkspaceLayout><ResizableMainLayout {...props}/></WorkspaceLayout>;
+}
+
+function ResizableMainLayout({ ui, children }) {
+  const {preferences, effective, change, toggleSidebar} = useWorkspaceLayout();
+  const style = {
+    "--jc-sidebar-width": effective.sidebarWidth + "px",
+    "--jc-nav-max": (preferences.navHeight === null ? effective.navDefaultMax : effective.navMax) + "px",
+    "--jc-nav-height": preferences.navHeight === null ? "auto" : effective.navHeight + "px",
+    "--jc-chat-width": effective.chatWidth + "px",
+    "--jc-composer-height": effective.composerHeight + "px",
+    "--jc-page-width": preferences.pageWidth + "px",
+    "--jc-message-font": preferences.messageFont + "px",
+  };
   return (
-    <div className={"app " + (ui.menuOpen ? "menu-open" : "")}>
+    <div className={"app jc-resizable-layout " + (ui.menuOpen ? "menu-open " : "") + (preferences.sidebarHidden ? "jc-sidebar-hidden" : "")} style={style}>
 
       <Sidebar showLearning={!ui.cloud||ui.learningOwner===true} open={ui.menuOpen} close={()=>ui.setMenuOpen(false)}
         sessions={ui.sessions}
@@ -14,6 +29,11 @@ export default function MainLayout({ ui, children }) {
         openChat={ui.openChat}
         refresh={ui.refresh}
       />
+
+      <ResizeHandle className="jc-sidebar-splitter" label="Resize sidebar" controls="jc-workspace-sidebar"
+        value={effective.sidebarWidth} min={180} max={effective.sidebarMax}
+        onChange={value => change("sidebarWidth", value)}
+        onReset={() => change("sidebarWidth", 266)}/>
 
       {ui.menuOpen && (
         <button
@@ -33,6 +53,13 @@ export default function MainLayout({ ui, children }) {
             aria-label="Toggle menu"
           >
             <Menu size={22} />
+          </button>
+
+          <button type="button" className="icon-button jc-sidebar-toggle"
+            title={preferences.sidebarHidden ? "Show sidebar" : "Hide sidebar"}
+            aria-label={preferences.sidebarHidden ? "Show sidebar" : "Hide sidebar"}
+            aria-controls="jc-workspace-sidebar" aria-expanded={!preferences.sidebarHidden} onClick={toggleSidebar}>
+            <PanelLeft size={20}/>
           </button>
 
           <div className="header-title">

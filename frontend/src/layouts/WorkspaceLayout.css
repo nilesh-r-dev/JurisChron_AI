@@ -1,0 +1,67 @@
+/* Scoped to the original workspace, including its hosted version. */
+.app.jc-resizable-layout { position: relative; }
+.jc-resizable-layout .main, .jc-resizable-layout .sidebar { min-width: 0; }
+.jc-resizable-layout .sidebar .brand > div { min-width: 0; }
+.jc-resizable-layout .sidebar .brand strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jc-resizable-layout .sidebar .new-chat { min-width: 0; padding-inline: 8px; }
+.jc-resizable-layout .sidebar nav a svg, .jc-resizable-layout .sidebar .new-chat svg { flex-shrink: 0; }
+.jc-resizable-layout .sidebar nav a { min-width: 0; overflow-wrap: anywhere; }
+.jc-resizable-layout .sidebar nav {
+  height: var(--jc-nav-height, auto);
+  max-height: min(var(--jc-nav-max, 46vh), 620px);
+  min-height: 74px;
+  flex: 0 1 auto;
+}
+.jc-resizable-layout .sidebar .history { min-height: 38px; }
+.jc-resizable-layout .sidebar .history-heading { flex-shrink: 0; }
+.jc-resize-handle {
+  align-items: center; justify-content: center;
+  display: flex; touch-action: none; user-select: none;
+  background: transparent; z-index: 2;
+  border-radius: 4px; outline-offset: 1px;
+}
+.jc-resize-handle[aria-orientation="vertical"] { cursor: col-resize; }
+.jc-resize-handle[aria-orientation="horizontal"] { cursor: row-resize; }
+.jc-resize-handle > span { background: var(--line); border-radius: 4px; pointer-events: none; }
+.jc-resize-handle[aria-orientation="vertical"] > span { width: 3px; height: 36px; }
+.jc-resize-handle[aria-orientation="horizontal"] > span { width: 36px; height: 3px; }
+.jc-resize-handle:hover > span, .jc-resize-handle:focus-visible > span, .jc-resize-handle[data-dragging] > span { background: var(--accent); }
+.jc-resize-handle:focus-visible { outline: 2px solid var(--accent); }
+.jc-sidebar-splitter { position: absolute; inset: 0 auto 0 calc(var(--jc-sidebar-width, 266px) - 6px); width: 12px; z-index: 4; }
+.jc-sidebar-section-splitter { flex: 0 0 12px; margin: -13px 0; }
+.jc-sidebar-toggle { flex-shrink: 0; }
+.jc-resizable-layout .conversation {
+  padding-inline: max(25px, calc((100% - var(--jc-chat-width, 850px))/2));
+  font-size: var(--jc-message-font, 16px);
+}
+.jc-resizable-layout .composer-area { padding-inline: max(25px, calc((100% - var(--jc-chat-width, 850px))/2)); flex-shrink: 0; }
+.jc-resizable-layout .composer { position: relative; }
+.jc-resizable-layout .composer textarea {
+  height: var(--jc-composer-height, 65px); min-height: 45px; max-height: 280px; resize: none;
+}
+.jc-chat-width-splitter { position: absolute; top: 8px; bottom: 8px; right: -11px; width: 12px; }
+.jc-composer-height-splitter { position: absolute; top: -8px; left: calc(50% - 30px); width: 60px; height: 14px; }
+.jc-resizable-layout .page { max-width: var(--jc-page-width, 1300px); }
+.jc-layout-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.jc-layout-settings-heading h2 { margin: 0; }
+.jc-layout-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px 24px; margin-bottom: 16px; }
+.jc-layout-setting { min-width: 0; display: grid; gap: 8px; font-size: 14px; }
+.jc-layout-setting > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.jc-layout-setting output { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.jc-layout-setting input[type="range"] { width: 100%; min-width: 0; accent-color: var(--accent); }
+.jc-layout-check { display: flex; align-items: center; gap: 8px; }
+.jc-layout-check input { accent-color: var(--accent); }
+@media(min-width: 761px) {
+  .app.jc-resizable-layout { grid-template-columns: var(--jc-sidebar-width, 266px) minmax(0, 1fr); }
+  .app.jc-resizable-layout.jc-sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
+  .app.jc-sidebar-hidden > .sidebar, .app.jc-sidebar-hidden > .jc-sidebar-splitter { display: none; }
+}
+@media(max-width: 760px) {
+  .jc-sidebar-splitter, .jc-sidebar-toggle, .jc-chat-width-splitter { display: none; }
+  .jc-resizable-layout .conversation, .jc-resizable-layout .composer-area { padding-inline: 15px; }
+}
+@media(max-height: 700px) {
+  .jc-resizable-layout .sidebar { padding-block: 13px; gap: 11px; }
+  .jc-sidebar-section-splitter { margin: -6px 0; }
+}
+.jc-resizable-layout .header-title { flex: 1; }
