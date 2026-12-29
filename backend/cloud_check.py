@@ -29,16 +29,57 @@ _last_check = float("-inf")
 _last_ok = False
 
 
+# Every required immutable migration is still verified before serving requests.
+_REQUIRED_VERSIONS = frozenset(range(1, 8))
+
+
+def verify_all(cur):
+    verify_schema(cur, migration_data()[1])
+    verify_auth_schema(cur, migration_data_v2()[1], workspace=True)
+    verify_workspace(cur)
+    verify_retrieval(cur)
+    return verify_documents(cur)
+
+
 def ping_database():
-    # Read-only verification of the migration marker, protected tables and grants.
-    _, checksum = migration_data()
     with connect_database() as conn:
         with conn.cursor() as cur:
-            verify_schema(cur, checksum)
-            verify_auth_schema(cur, migration_data_v2()[1], workspace=True)
-            verify_workspace(cur)
-            verify_retrieval(cur)
-            return verify_documents(cur)
+            return verify_all(cur)
+
+
+def verify_existing_installation():
+    """Fast path for an already migrated database; missing versions need bootstrap."""
+    with connect_database() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute("SELECT to_regclass('jc_cloud.schema_migrations')")
+            if cur.fetchone() == (None,):
+                return False
+            cur.execute("SELECT version FROM jc_cloud.schema_migrations")
+            if not _REQUIRED_VERSIONS.issubset({row[0] for row in cur.fetchall()}):
+                return False
+            # A checksum, RLS, grant, bucket or policy mismatch raises; never
+            # treat a failed security verification as a successful startup.
+            if not verify_all(cur):
+                raise RuntimeError("Cloud verification failed")
+            return True
+
+
+def initialize_database():
+    global _last_check, _last_ok
+    started = time.monotonic()
+    if verify_existing_installation():
+        LOG.info("Existing cloud schema and security checks passed in %.1fs", time.monotonic() - started)
+    else:
+        for migration in (migrate, migrate_auth, migrate_workspace, migrate_retrieval, migrate_documents):
+            migration()
+        if not ping_database():
+            raise RuntimeError("Cloud verification failed")
+    # The identical readiness checks have just passed. Avoid immediately
+    # repeating them on the first readiness request.
+    with _LOCK:
+        _last_ok = True
+        _last_check = time.monotonic()
 
 
 def failure_category(exc):
@@ -77,11 +118,7 @@ async def lifespan(_app):
     # Cloud schema bootstrap is idempotent.
     # Fail closed if the transactional migration or permissions check fails.
     try:
-        await asyncio.to_thread(migrate)
-        await asyncio.to_thread(migrate_auth)
-        await asyncio.to_thread(migrate_workspace)
-        await asyncio.to_thread(migrate_retrieval)
-        await asyncio.to_thread(migrate_documents)
+        await asyncio.to_thread(initialize_database)
     except Exception as exc:
         category = failure_category(exc)
         state = getattr(exc, "sqlstate", None)
@@ -153,3 +190,4 @@ def readiness():
         status_code=200 if ok else 503,
         headers={"Cache-Control": "no-store"},
     )
+

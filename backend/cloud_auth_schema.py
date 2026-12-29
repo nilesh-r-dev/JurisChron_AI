@@ -10,15 +10,18 @@ V3_PATH = Path(__file__).with_name('cloud_auth_v3.sql')
 
 
 def verify_fn(cur, signature, definer):
-    cur.execute("""SELECT p.prosecdef, p.proconfig FROM pg_catalog.pg_proc p
+    # Keep the same configuration and privilege checks in one round trip.
+    cur.execute("""SELECT p.prosecdef, p.proconfig,
+        has_function_privilege('anon',p.oid,'EXECUTE'),
+        has_function_privilege('authenticated',p.oid,'EXECUTE'),
+        has_function_privilege('service_role',p.oid,'EXECUTE')
+        FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(%s)""", (signature,))
     row = cur.fetchone()
     if not row or row[0] != definer or not row[1] or not any(x in ('search_path=""', 'search_path=') for x in row[1]):
         raise RuntimeError('Unsafe auth function configuration')
-    for role, allowed in [('anon',False),('authenticated',True),('service_role',False)]:
-        cur.execute("SELECT has_function_privilege(%s,%s,'EXECUTE')", (role,signature))
-        if cur.fetchone() != (allowed,):
-            raise RuntimeError('Unexpected auth function privilege')
+    if tuple(row[2:]) != (False, True, False):
+        raise RuntimeError('Unexpected auth function privilege')
 
 
 def verify_auth_schema(cur, checksum, hardened=True, workspace=False):
@@ -97,3 +100,4 @@ def migrate_auth():
             cur.execute('SELECT 1 FROM jc_cloud.schema_migrations WHERE version=4')
             verify_auth_schema(cur,checksum,workspace=cur.fetchone() is not None)
     print('PASS: auth profile wrappers and active-session checks verified; profile and storage migration checks passed.',flush=True)
+

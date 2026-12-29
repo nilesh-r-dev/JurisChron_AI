@@ -1,7 +1,7 @@
-import { Component, useCallback, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
-import OriginalWorkspace from './OriginalContext.jsx'
+const OriginalWorkspace = lazy(() => import('./OriginalContext.jsx'))
 import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
@@ -262,6 +262,7 @@ export default function App(){
   if(recovery||!session)return <Login key={recovery?'recovery':'login'} client={client} session={session} recovery={recovery} callbackError={authNotice} callbackMessage={resetMessage} leaveRecovery={(message='')=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('');setResetMessage(message)}}/>
   if(profileError||!user||user.id!==uid)return <Shell><Heading title={profileError?'Account verification needed':'Opening your workspace…'} subtitle={profileError||'Checking your verified account and private workspace.'}/>{profileError&&<button className="jc-auth-button jc-primary" onClick={()=>setProfileRetry(n=>n+1)}>Retry <RefreshCw size={18}/></button>}<button className="jc-text-button jc-back" onClick={logout}>Sign out</button></Shell>
   if(!user.profile||editing)return <Profile key={uid} client={client} user={user} onSave={saveProfile} onCancel={user.profile?()=>setEditing(false):null} onLogout={logout}/>
-  return <WorkspaceRecovery key={uid} uid={uid} onLogout={logout}><OriginalWorkspace client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/></WorkspaceRecovery>
+  return <WorkspaceRecovery key={uid} uid={uid} onLogout={logout}><Suspense fallback={<Shell><Heading title="Opening your workspace…" subtitle="Loading JurisChron."/></Shell>}><OriginalWorkspace client={client} user={user} onEdit={()=>setEditing(true)} onLogout={logout}/></Suspense></WorkspaceRecovery>
 }
+
 

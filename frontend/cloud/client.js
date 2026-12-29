@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import publicAuthConfig from './publicAuthConfig.js'
 const PROJECT = 'https://loxpzgmgbuigwgkmpatx.supabase.co'
 const clientKeys = new WeakMap()
 const MAX_BYTES = 10 * 1024 * 1024
@@ -29,9 +30,33 @@ export async function request(path, { session, method = 'GET', json, file, downl
   if (!r.headers.get('content-type')?.includes('application/json')) throw new Error('Unexpected server response.')
   return r.json()
 }
+function validateAuthConfig(config) {
+  if (config?.configured !== true || config.provider !== 'supabase' || config.url !== PROJECT || !/^sb_publishable_[A-Za-z0-9_-]{10,250}$/.test(config.publishable_key)) throw new Error('Sign-in is temporarily unavailable. Please try again.')
+  return config
+}
+export async function resolveAuthConfig() {
+  // A normal visit wakes the API concurrently. Never wait for Render before
+  // showing sign-in when the public browser configuration is still valid.
+  const backend = request('/api/auth/config').then(validateAuthConfig)
+  const direct = (async () => {
+    const config = validateAuthConfig(publicAuthConfig)
+    const response = await fetch(PROJECT + '/auth/v1/settings', {
+      headers: { apikey: config.publishable_key, Accept: 'application/json' },
+      cache: 'no-store', credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Public authentication configuration unavailable')
+    const settings = await response.json()
+    if (!settings || typeof settings.external !== 'object' || !settings.external) throw new Error('Unexpected authentication configuration')
+    return config
+  })()
+  // A rotated or unavailable publishable key falls back to the current
+  // backend config. Both paths validate the expected project and key type.
+  try { return await Promise.any([direct, backend]) }
+  catch { throw new Error('Sign-in is temporarily unavailable. Please try again.') }
+}
 export async function cloudClient() {
-  const config = await request('/api/auth/config')
-  if (config.configured !== true || config.provider !== 'supabase' || config.url !== PROJECT || !/^sb_publishable_[A-Za-z0-9_-]{10,250}$/.test(config.publishable_key)) throw new Error('Sign-in is temporarily unavailable. Please try again.')
+  const config = await resolveAuthConfig()
   const client = createClient(PROJECT, config.publishable_key, {
     auth: { flowType:'pkce', persistSession:true, autoRefreshToken:true, detectSessionInUrl:false, storageKey:'jc-cloud-auth-v1' },
   })
@@ -111,4 +136,5 @@ export function authError(error) {
   const known = {invalid_credentials:'Incorrect email or password. If you registered with Google, continue with Google, then set a JurisChron password in your account profile. Otherwise use Forgot password.',email_not_confirmed:'Your password is not the issue: verify your email before signing in.',over_email_send_rate_limit:'Too many email requests. Please try later.',over_request_rate_limit:'Too many requests. Please try later.',weak_password:'Choose a stronger password of at least 15 characters.',same_password:'Choose a different password.',otp_expired:'This verification link or code has expired. Request a new one.',signup_disabled:'New registrations are currently disabled.',unexpected_failure:'The authentication service could not complete your request. Email delivery may be unavailable; please retry later.',email_address_not_authorized:'Email delivery is not available for this address yet. If you registered with Google, sign in with Google and set a password in your account profile.',reauthentication_needed:'For security, sign out and sign in again before changing your password.',reauthentication_not_valid:'Your recent sign-in could not be verified. Sign in again.',session_not_found:'Your session expired. Sign in again.',flow_state_not_found:'This link has expired or was opened in a different browser. Enter the recovery code instead.',flow_state_expired:'This link has expired. Request a new recovery code.'}
   return known[error?.code] ?? 'Authentication could not be completed. Please retry or request a new verification email.'
 }
+
 
