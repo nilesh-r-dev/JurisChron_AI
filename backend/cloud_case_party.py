@@ -9,9 +9,9 @@ from backend import cloud_case_summary as cs, cloud_judgment_digest as jd
 
 ROLES=r'plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party'
 WORD=r"[^\W\d_]+(?:[.'’\-][^\W\d_]+)*\.?"
-NAME=r"(?P<name>"+WORD+r"(?:[ \t]+"+WORD+r"){1,5}?)"
-PREFIX=re.compile(r"^\s*(?P<relation>my name is|i am|i['’]m|i represent|i act for|my client is)\s+(?:Mr\.?\s+|Mrs\.?\s+|Ms\.?\s+|Dr\.?\s+)?"+NAME+r"(?=\s*(?:[,;:!?]|\.(?:\s|$)|$)|\s+(?:so|and|please|tell|where|what|which|how|can|could|should|will)\b)",re.I)
-SUFFIX=re.compile(r"^\s*(?:Mr\.?\s+|Mrs\.?\s+|Ms\.?\s+|Dr\.?\s+)?"+NAME+r"\s+(?P<relation>this is me|is me|is my name|is my client|this is my client)\b",re.I)
+NAME=r"(?P<name>"+WORD+r"(?:[ \t]+"+WORD+r"){1,8}?)"
+PREFIX=re.compile(r"^\s*(?P<relation>my name is|my company is|our company is|i am from|i am|i['’]m|i represent|i act for|my client is)\s+(?:Mr\.?\s+|Mrs\.?\s+|Ms\.?\s+|Dr\.?\s+)?"+NAME+r"(?=\s*(?:[,;:!?]|\.(?:\s|$)|$)|\s+(?:so|and|please|tell|where|what|which|how|can|could|should|will)\b)",re.I)
+SUFFIX=re.compile(r"^\s*(?:Mr\.?\s+|Mrs\.?\s+|Ms\.?\s+|Dr\.?\s+)?"+NAME+r"\s+(?P<relation>this is (?:an? )?me|is me|is my name|is my client|this is my client|(?:this is |is )(?:my|our) company|(?:this is |is )my firm)\b",re.I)
 NON_NAME=re.compile(r"\b(?:the|a|an|not|my|your|their|this|that|me|you|he|she|it|we|they|is|am|are|be|in|on|at|of|to|for|from|so|and|please|tell|where|what|which|how|can|could|should|will|need|want|case|lawyer|advocate|student|client|party|estate|legal|representative|plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite|witness|judge|here|today|happy|sad|fine)\b",re.I)
 
 @dataclass(frozen=True)
@@ -45,11 +45,16 @@ def stated_reference(question):
         # A lowercase "I am very tired" is not a name. Explicit "my name is"
         # and "NAME this is me" remain case insensitive.
         return None
-    return Reference(name,'client' if 'client' in rel or 'represent' in rel or 'act for' in rel else 'self')
+    return Reference(name,'client' if any(word in rel for word in ('client','represent','act for','company','firm','from')) else 'self')
 
 def _name_rx(name):
     # Whole, exact name; allow whitespace line wraps, not partial/surname matches.
-    return r'(?<!\w)'+r'\s+'.join(re.escape(w) for w in name.split())+r'(?!\w)'
+    words=name.split()
+    # Allow only explicitly equivalent company legal suffixes. Never match
+    # solely on a trade name, shortened initials, or a partial party name.
+    if len(words)>=4 and words[-2].rstrip('.').lower() in ('private','pvt') and words[-1].rstrip('.').lower() in ('limited','ltd'):
+        return r'(?<!\w)'+r'\s+'.join(re.escape(w) for w in words[:-2])+r'\s+(?:private|pvt\.?)\s+(?:limited|ltd\.?)(?!\w)'
+    return r'(?<!\w)'+r'\s+'.join(re.escape(w) for w in words)+r'(?!\w)'
 
 def _side(role):
     return 'claimant' if role in ('plaintiff','petitioner','claimant','complainant','appellant') else 'responding'
@@ -62,7 +67,7 @@ def identify(reference,facts,scope,rows):
     # Named person must follow a party label immediately, or be introduced by
     # name followed by an unambiguous role. Avoid e.g. "plaintiff denied Name".
     title=r'(?:(?:Mr|Mrs|Ms|Dr|Shri|Smt)\.?\s+)?'
-    before=re.compile(r'(?:^|[\s;,(])(?P<role>'+ROLES+r')\s*[:\-]?\s+'+title+name+r'(?!\s*\x27s\b|\s*’s\b)',re.I)
+    before=re.compile(r'(?:^|[\s;,(])(?P<role>'+ROLES+r')\s*[:\-]?\s+'+title+name+r'(?!\s*\x27s\b|\s*’s\b)(?=\s*(?:[,;:.()\n]|$)|\s+(?:filed|claims?|alleges?|disputes?|denies|contends?|states?|asserts?|seeks?|submitted|represented|was|is|has|had|and\s+(?:the\s+)?(?:defendant|respondent|plaintiff|petitioner))\b)',re.I)
     after=re.compile(name+r'\s*(?:,\s*|\(\s*|\s+(?:is|was)\s+)(?:the\s+|a\s+)?(?P<role>'+ROLES+r')\b(?![\w\'’]|\s+(?:father|mother|son|daughter|brother|sister|wife|husband|counsel|advocate|lawyer|representative)\b)',re.I)
     occurrences=[]; deceased=[]; parties=[]
     for fact,ids in facts:
@@ -89,7 +94,7 @@ def identify(reference,facts,scope,rows):
         return Match('ambiguous',refs=parties[0][1],statement=parties[0][2])
     if parties:
         # Prefer an explicit current-case narrative over a caption label.
-        role,ids,statement=parties[0]
+        role,ids,statement=max(parties,key=lambda p:bool(re.search(r'\b'+re.escape(p[0])+r'\s*:\s*'+name,p[2],re.I)))
         return Match('matched',role,ids,statement)
     if occurrences:
         f,ids=occurrences[0]

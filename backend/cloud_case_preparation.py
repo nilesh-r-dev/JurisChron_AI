@@ -359,6 +359,12 @@ def analyze(question,rows,inventory,history=()):
             return _party_clarification(reference,match,cites,facts,scope,rows)
         selected_role=selected_role or match.role
         identity_note='**Name reference:** The uploaded case records identify '+cs.safe_md(reference.name)+' as '+match.role+'. '+cites.cite(match.refs)+' I will focus on that recorded side based on your statement, not as verification of identity.'
+    # Structured primary contract records need a party-specific evidence
+    # plan, not the same generic list for both litigants.
+    if selected_role and scope=='primary' and _domain(facts)=='contract':
+        from backend.cloud_contract_preparation import build
+        detailed=build(question,rows,inventory,facts,scope,selected_role,cites,identity_note,focused(question,history))
+        if detailed:return detailed
     if focused(question,history):
         return _focused_review(question,facts,scope,reference_count,decisions,selected_role,rows,inventory,cites,identity_note)
     ready=sum(1 for d in inventory if d.get('index_status') in ('ready','partial') and d.get('chunks'))
@@ -384,7 +390,9 @@ def analyze(question,rows,inventory,history=()):
         t=cites.statement(f)
         if not t:return False
         lines.append('- '+t);used.add(f[0]);return True
-    opening=next((f for f in facts if cs.opening_statement(f[0])),None)
+    # A subject line is not a statement of the underlying dispute.
+    opening=next((f for f in facts if re.search(r'\b(?:the dispute concerns|case concerns|seeks monetary relief)\b',f[0],re.I)),None)
+    if not opening:opening=next((f for f in facts if cs.opening_statement(f[0]) and not re.match(r'^(?:subject|reference|message from)\s*:',f[0],re.I)),None)
     if opening:
         lines.append('**Central issue**')
         add_statement(opening)
@@ -435,6 +443,10 @@ def analyze(question,rows,inventory,history=()):
         lines.append('- **Your preparation priority:** connect the transfer to the alleged loan terms, repayment deadline and outstanding balance.')
     elif domain=='loan' and side=='responding':
         lines.append('- **Your preparation priority:** document any applicable alternative purpose, repayments or different agreed terms, rather than relying on a bare denial.')
+    elif domain=='contract' and side=='claimant':
+        lines.append('- **Your preparation priority:** identify each agreed obligation, the alleged breach, contemporaneous notice, payment trail, and evidence connecting each claimed loss to the dispute. Address the defence and any counterclaim separately.')
+    elif domain=='contract' and side=='responding':
+        lines.append('- **Your preparation priority:** establish performance, any agreed changes, acceptance and payment milestones with original records. Identify the evidence supporting each actual objection and any counterclaim.')
     lines.append('### Document checklist: what to collect or verify')
     specs=list(DOMAIN_ITEMS.get(domain,()))+list(GENERAL)
     for spec in specs:
