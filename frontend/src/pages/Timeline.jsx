@@ -58,7 +58,8 @@ export default function Timeline({ ui }) {
       event.date,
       event.event,
       event.source_document,
-      event.source_reference
+      event.source_reference,
+      event.description
     ]
       .join(" ")
       .toLowerCase()
@@ -72,7 +73,7 @@ export default function Timeline({ ui }) {
       <h1>Case Timeline</h1>
 
       <p>
-        {member?"Dated passages from your private uploaded documents. Review the source before treating a date as a case event.":"Chronological events extracted from uploaded documents."}
+        {member?"Key dates and events from your case documents, arranged chronologically.":"Chronological events extracted from uploaded documents."}
       </p>
 
       <div className="research-controls">
@@ -124,20 +125,22 @@ export default function Timeline({ ui }) {
       {loading && <p className="loading">Loading timeline...</p>}
 
       {id && !loading && !error && (
-        <p>{visible.length} of {events.length} recorded events</p>
+        <p>{visible.length} of {events.length} {member ? "case dates" : "recorded events"}</p>
       )}
 
       <div className="timeline-list">
 
         {visible.map((event, index) => (
 
-          <article className="timeline-entry" key={index}>
+          <article className="timeline-entry" key={member ? event.date : index}>
 
             <time>
               {event.date || event.date_iso || "Undated"}
             </time>
 
             <h3>{event.event || "Event not specified"}</h3>
+
+            {event.description && <p style={{lineHeight: 1.65, margin: "8px 0 12px"}}>{event.description}</p>}
 
             <small>
 
@@ -149,7 +152,12 @@ export default function Timeline({ ui }) {
 
             </small>
 
-            {event.source_text &&
+            {Array.isArray(event.sources) && event.sources.length > 0 ? (
+                <details>
+                  <summary>View sources ({event.sources.length})</summary>
+                  {event.sources.map((source, i) => <div key={i} style={{marginTop: 12}}><small>{source.source_document} · {source.source_reference}</small><p style={{whiteSpace: "pre-wrap"}}>{source.source_text}</p></div>)}
+                </details>
+              ) : event.source_text &&
               event.source_text !== event.event && (
 
                 <details>

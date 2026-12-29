@@ -2,7 +2,6 @@
 verified account and active session; no ownership, grant or schema changes."""
 import re
 from uuid import UUID
-from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException,Query
 from fastapi.responses import Response
 from pydantic import BaseModel,ConfigDict,Field
@@ -38,7 +37,7 @@ def records(c,uid,case_id):
     c.execute("""SELECT d.id AS document_id,d.filename,p.chunk_no,p.page_no,p.content
         FROM jc_cloud.documents d JOIN jc_cloud.document_chunks p
         ON p.owner_id=d.owner_id AND p.document_id=d.id
-        WHERE d.owner_id=%s AND d.case_id=%s AND d.index_status IN ('ready','partial')
+        WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending AND d.index_status IN ('ready','partial')
         ORDER BY d.created_at,d.id,p.chunk_no LIMIT 1600""",(uid,case_id))
     return [serialize(r) for r in c.fetchall()]
 
@@ -54,30 +53,14 @@ def read_record(case_id:UUID,record_index:int,identity=Depends(verified_identity
     if record_index>len(rows):raise HTTPException(404,'Record not found')
     return clean_response(rows[record_index-1])
 
-DATE=re.compile(r'\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b',re.I)
-def date_value(value):
-    for fmt in ('%Y-%m-%d','%d/%m/%Y','%d-%m-%Y','%d %B %Y'):
-        try:return datetime.strptime(value,fmt).date().isoformat()
-        except ValueError:pass
-    return None
 def timeline_rows(rows):
-    events=[];seen=set()
-    for r in rows:
-        for line in r['content'].splitlines():
-            for m in DATE.finditer(line):
-                date=date_value(m.group())
-                key=(date,r['document_id'],line)
-                if not date or key in seen:continue
-                seen.add(key)
-                events.append({'date':date,'event':line[:350],'source_document':r['filename'],
-                   'source_reference':f"PDF page {r['page_no']}, passage {r['chunk_no']+1}" if r['page_no'] else f"Passage {r['chunk_no']+1}",'source_text':line})
-                if len(events)>=500:return sorted(events,key=lambda x:x['date'])
-    return sorted(events,key=lambda x:x['date'])
+    from backend.cloud_case_narrative import workspace_timeline
+    return workspace_timeline(rows)
 
 @router.get('/workspace/cases/{case_id}/timeline')
 def timeline(case_id:UUID,identity=Depends(verified_identity)):
     with db(identity) as c:rows=records(c,identity[1],case_id)
-    return clean_response({'timeline':timeline_rows(rows),'limitation':'Dated text only; dates do not establish findings or proceedings.'})
+    return clean_response({'timeline':timeline_rows(rows),'limitation':'Dates are grouped from the indexed records; deadlines and disputed accounts are not findings.'})
 
 @router.get('/workspace/analytics')
 def analytics(identity=Depends(verified_identity)):

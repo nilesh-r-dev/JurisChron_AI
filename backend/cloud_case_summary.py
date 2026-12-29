@@ -316,7 +316,7 @@ def evidence_sections(sources, max_per_section=3):
     ]
     used=set(); selected={}
     def importance(index,p):
-        if index==0:return 8 if re.match(r'(?:subject|issue|background)\s*:',p,re.I) else (6 if opening_statement(p) else 0)
+        if index==0:return 8 if opening_statement(p) and not re.match(r'(?:subject|issue|background)\s*:',p,re.I) else (2 if re.match(r'(?:issue|background)\s*:',p,re.I) else 0)
         if index==1:return 7 if FIELD.match(p) else (5 if re.search(r'\b(?:claimed to be|claimed himself to be|named|arrayed|denied that|set up an exclusive claim|represented by)\b',p,re.I) else 0)
         if index==3:return 4 if re.search(r'(?:₹|\bINR\s*|\bRs\.?\s*)\d',p,re.I) else 0
         if index==4:return 6 if ORDER_RESULT.search(p) else (4 if re.search(r'\b(?:DNA test|application|directed|ordered)\b',p,re.I) else 0)
@@ -362,6 +362,23 @@ def summarize(question,sources,focused=None):
         from backend.cloud_judgment_digest import digest
         judgment=digest(question,sources,focus_q)
         if judgment:return judgment
+        from backend.cloud_case_narrative import detail_overview
+        narrative=detail_overview(question,sources,focus_q)
+        if narrative:return narrative
+    # Use the same document-aware chronology in chat as the timeline page.
+    # Keep the established unstructured/date-specific path for sparse files.
+    from backend.cloud_case_narrative import doc_sections, timeline as grouped_timeline
+    if len(doc_sections(sources))>=3 and (highlights or chronology):
+        grouped=grouped_timeline(sources)
+        matched=[x for x in grouped if not highlights or any(d.isoformat()==x['date'] for d in highlights)]
+        if matched:
+            header='### Timeline from the retrieved records' if chronology else '### What the records say about '+', '.join(d.strftime('%d %B %Y') for d in highlights)
+            cards=[header]
+            for event in matched[:50]:
+                refs=' '.join(f'[S{i}]' for i in dict.fromkeys(i for i,_ in event['evidence']))
+                cards.append('**'+date.fromisoformat(event['date']).strftime('%d %B %Y')+' — '+safe_md(event['event'])+'**\n\n'+safe_md(event['description'])+' '+refs)
+            cards.append('Scheduled dates and party claims are not findings or confirmation of later events.')
+            return '\n\n'.join(cards)
     events=extract_events(sources)
     items=candidates(sources)
     lines=[]
@@ -412,9 +429,9 @@ def summarize(question,sources,focused=None):
         else:
             lines.append('No explicit dated event was identified in the retrieved passages.')
     elif overview and not highlights:
-        lines.append('### Case summary')
+        lines.append('### Case explained in more detail' if is_followup(question) else '### Case summary')
         simple=bool(SIMPLE.search(txt) or is_followup(question))
-        sections=evidence_sections(sources,2 if simple else 3)
+        sections=evidence_sections(sources,3 if is_followup(question) else (2 if simple else 3))
         if sections:
             for label,entries in sections:
                 lines.append('#### '+label)
@@ -422,7 +439,7 @@ def summarize(question,sources,focused=None):
         else:
             for i,_,p in rank(items,focus_q)[:5]:
                 lines.append('- '+format_statement(p,i))
-        if events and not simple:
+        if events and (not simple or is_followup(question)):
             lines.append('#### Key dates')
             limit=5 if simple else 10
             chosen=events if len(events)<=limit else events[:limit-1]+events[-1:]
