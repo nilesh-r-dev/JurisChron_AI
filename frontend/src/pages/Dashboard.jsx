@@ -20,8 +20,7 @@ export default function Dashboard({ ui }) {
 
     const paths = [
       ["laws", "/law-library/health"],
-      ["judgments", "/judgments/health"],
-      ["advanced", "/advanced/health"]
+      ["judgments", "/judgments/health"]
     ];
 
     const results = await Promise.allSettled(
@@ -69,7 +68,7 @@ export default function Dashboard({ ui }) {
           onClick={load}
         >
           <RefreshCw size={16} />
-          Refresh libraries
+          Refresh statistics
         </button>
 
       </div>
@@ -88,36 +87,6 @@ export default function Dashboard({ ui }) {
 
       </div>
 
-      <div className="dashboard-panel">
-        <h2>Research libraries</h2>
-
-        {[
-          [member?"Private documents":"Statute library", libraries.laws],
-          [member?"Private case library":"Judgment library", libraries.judgments],
-          [member?"Private workspace services":"Advanced services", libraries.advanced]
-        ].map(([name, data]) => (
-          <div className="service-row" key={name}>
-
-            <span>{name}</span>
-
-            <span className={
-              data?.status === "ok"
-                ? "service-ready"
-                : "service-offline"
-            }>
-              {loading
-                ? "Checking..."
-                : data?.status || "Unavailable"}
-            </span>
-
-          </div>
-        ))}
-
-        <small>
-          Service availability does not measure AI answer accuracy.
-        </small>
-
-      </div>
     </section>
   );
 }
