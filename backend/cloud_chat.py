@@ -122,6 +122,8 @@ def fallback(question,sources,mode):
 def retrieve(token,case_id,question,history,identity=None):
     if not case_id:return []
     focus=case_summary.focus(question,history)
+    if case_summary.is_followup(question) and focus==question:
+        focus='Summarize this case in simple language.'
     if identity is not None:
         # Privileged connection revalidates the user/session, still enforcing the
         # exact owner and case at every join. No external provider sees these rows.
@@ -130,8 +132,8 @@ def retrieve(token,case_id,question,history,identity=None):
         broad=bool(case_summary.TIMELINE.search(question) or case_summary.TIMELINE.search(focus))
         return quality.select_sources(rows,focus,overview=broad)
     # Compatibility path for callers of the earlier authenticated RPC.
-    dates=case_summary.requested_dates(focus) or case_summary.requested_dates(question)
-    broad=bool(case_summary.OVERVIEW.search(focus) or case_summary.TIMELINE.search(focus) or case_summary.TIMELINE.search(question))
+    dates=case_summary.question_dates(focus) or case_summary.question_dates(question)
+    broad=not case_summary.excerpt_question(focus) and bool(case_summary.OVERVIEW.search(focus) or case_summary.TIMELINE.search(focus) or case_summary.TIMELINE.search(question))
     def lookup(q,overview):
         result=rpc('jc_search_case',token,{'p_case_id':str(case_id),'p_question':q[:500],'p_overview':overview})
         return result.get('sources',[]) if isinstance(result,dict) else []
@@ -275,9 +277,9 @@ def image_answer(sources,question='',focus=None):
 def use_case_context(question, case_id):
     if not case_id:
         return False
-    if IMAGE_QUESTION.search(question):
+    if IMAGE_QUESTION.search(question) or case_summary.excerpt_question(question) or case_summary.who_question(question):
         return True
-    if case_summary.OVERVIEW.search(question) or case_summary.TIMELINE.search(question) or case_summary.requested_dates(question):
+    if case_summary.OVERVIEW.search(question) or case_summary.TIMELINE.search(question) or case_summary.question_dates(question):
         return True
 
     if re.search(
@@ -460,7 +462,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
             answer=fallback(payload.question,sources,mode)
             if case_context:
-                status='retrieved' if sources else 'not_found'
+                status='retrieved' if sources else ('ok' if case_summary.excerpt_question(focus) else 'not_found')
                 answer=image_answer(sources,payload.question,focus) if image_context else case_summary.summarize(payload.question,sources,focus)
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(retrieval_query,[])
@@ -586,4 +588,5 @@ def complete(payload:CompleteInput):
         c.execute('UPDATE jc_cloud.turns SET status=%s,answer=%s WHERE owner_id=%s AND id=%s',(status,answer,job['owner_id'],job['id']))
     _last_worker=time.monotonic()
     return clean_response({'saved':True})
+
 

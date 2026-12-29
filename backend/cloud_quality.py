@@ -23,7 +23,7 @@ def tokens(value):
     return set(re.findall(r'[^\W_]+', str(value or '').casefold()))
 
 def query_terms(question):
-    return cs.terms(question) - {'exactly','exact','really','detailed','more','happens','happened','records','full','complete','all','based','according'}
+    return cs.terms(question) - {'exactly','exact','really','detailed','more','happens','happened','records','full','complete','all','based','according','ms','mr','mrs','dr','smt','above','section','passage','paragraph'}
 
 def concepts(terms):
     return set().union(*(set(g) for g in CONCEPTS if terms & set(g))) - terms
@@ -36,15 +36,48 @@ def unique_rows(rows):
             seen.add(key)
             yield r
 
+def stitch_overlapping_rows(rows):
+    """Join exact overlapping windows only within one owned document/page.
+    The derived source carries the original passage range; never join merely
+    adjacent unrelated text or material from different documents.
+    """
+    groups={}
+    for r in rows:
+        if r.get('document_id') is None or not isinstance(r.get('chunk_no'),int):
+            groups.setdefault(('unassigned',id(r)),[]).append(r)
+        else:
+            groups.setdefault((str(r['document_id']),r.get('page_no')),[]).append(r)
+    result=[]
+    for group in groups.values():
+        group.sort(key=lambda r:(r.get('chunk_no',0),r.get('window_start',1)))
+        current=None;last=None
+        for row in group:
+            if current is None:
+                current=row;last=row;continue
+            adjacent=(row.get('chunk_no')==last.get('chunk_no') and row.get('window_start',1)>last.get('window_start',1)) or (row.get('chunk_no')==last.get('chunk_no',0)+1 and row.get('window_start',1)==1)
+            a=current['content'].rstrip();b=row['content'].lstrip()
+            overlap=next((n for n in range(min(400,len(a),len(b)),44,-1) if a.endswith(b[:n])),0) if adjacent else 0
+            if overlap and len(a)+len(b)-overlap<=4200:
+                start=current['chunk_no']+1;end=row['chunk_no']+1
+                label=(f"Page {row['page_no']}, " if row.get('page_no') else '')+(f"Passages {start}–{end}" if start!=end else f"Passage {start} (combined excerpts)")
+                current={**current,'content':a+b[overlap:],'source_reference':label}
+            else:
+                result.append(current);current=row
+            last=row
+        if current is not None:result.append(current)
+    return result
+
 def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
     """Search all bounded case chunks, with IDF, date, sentence and source diversity.
     For precise queries, require actual lexical/date evidence; aliases only boost.
     """
-    rows=list(unique_rows(rows))[:MAX_ROWS]
+    rows=stitch_overlapping_rows(list(unique_rows(rows))[:MAX_ROWS])
     if not rows:return []
     terms=query_terms(question)
-    wanted=set(cs.requested_dates(question))
-    broad=overview or bool(cs.TIMELINE.search(question) or cs.OVERVIEW.search(question)) and not wanted
+    wanted=set(cs.question_dates(question))
+    quoted=cs.excerpt_question(question)
+    broad=not quoted and (overview or bool(cs.TIMELINE.search(question) or cs.OVERVIEW.search(question)) and not wanted)
+    quoted_text=cs.clean(re.sub(r'\bPage\s+\d+\s+of\s+\d+\b',' ',question,flags=re.I)).casefold() if quoted else ''
     expanded=concepts(terms)
     data=[]
     for i,r in enumerate(rows):
@@ -66,10 +99,14 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
             continue
         # Generic one-word results lose to passages that cover multiple concepts
         # together. Exact dates outrank all approximate matches.
-        local=max((len(terms & tokens(p)) for p in cs.sentences(r['content'])),default=len(hit))
+        statements=cs.sentences(r['content'])
+        local=max((len(terms & tokens(p)) for p in statements),default=len(hit))
         score=sum(weight[w] for w in hit)+1.5*sum(weight[w] for w in title_hit)
         score+=3*local+0.45*min(5,len(words & expanded))+30*len(exact_dates)
+        if quoted:
+            score+=20*sum(1 for p in statements if cs.clean(p).casefold() in quoted_text)
         if broad:
+            if any(cs.opening_statement(p) for p in statements):score+=12
             score+=min(8,len(cs.KEY.findall(r['content'])))+min(5,len(ds))
             if cs.STATUS.search(r['content']):score+=7
             if cs.parties([r]):score+=7
@@ -89,6 +126,15 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
             match=next((x for x in ranked if d in x[4]),None)
             if match:add(match)
     if broad:
+        # Include the introduction and ending of the most relevant documents,
+        # rather than only passages that repeat the word "court" or "claim".
+        for doc in list(dict.fromkeys(str(x[2].get('document_id')) for x in ranked))[:4]:
+            group=[x for x in ranked if str(x[2].get('document_id'))==doc]
+            order=lambda x:(x[2].get('page_no') or 0,x[2].get('chunk_no') or 0,x[2].get('window_start') or 1)
+            add(min(group,key=order))
+            add(max(group,key=order))
+        opening=next((x for x in ranked if any(cs.opening_statement(p) for p in cs.sentences(x[2]['content']))),None)
+        if opening:add(opening)
         dated=[x for x in ranked if x[4]]
         if dated:
             add(min(dated,key=lambda x:min(x[4])))
@@ -132,3 +178,4 @@ def coverage(c,uid,case_id):
         WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending
         GROUP BY d.id,d.filename,d.index_status ORDER BY d.filename,d.id""",(uid,case_id))
     return [dict(r) for r in c.fetchall()]
+

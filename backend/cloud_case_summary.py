@@ -1,5 +1,5 @@
 """Private, extractive case answers. Never calls a model, network service or DB.
-Every displayed claim is a bounded quotation from the caller's retrieved chunks.
+Answers use complete source statements and conservative, meaning-preserving wording.
 """
 from datetime import date
 import re
@@ -7,23 +7,24 @@ import re
 MONTHS = dict(zip("january february march april may june july august september october november december".split(), range(1, 13)))
 MONTH_PATTERN = '|'.join(MONTHS) + '|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec'
 DATE_RE = re.compile(r'(?<!\d)(\d{1,2})[\s./-]+(' + MONTH_PATTERN + r')[\s,./-]+((?:19|20)\d{2})(?!\d)', re.I)
-NUM_DATE_RE = re.compile(r'(?<!\d)(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})(?!\d)')
+NUM_DATE_RE = re.compile(r'(?<!\d)(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})(?!\d)')
 ISO_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)')
-OVERVIEW = re.compile(r'\b(?:summa(?:rize|rise|ry)|overview|what happened|what is this case|case details|case position|case status|explain (?:this|my|the) case)\b',re.I)
+OVERVIEW = re.compile(r'\b(?:summa(?:rize|rise|ry)|overview|what happened|what is this case|explain (?:the |this |above )?(?:judgment|decision|facts of the case)|case details|case position|case status|explain (?:this|my|the) case)\b',re.I)
 TIMELINE = re.compile(r'\b(?:timeline|chronology|chronological|sequence of events|dates of events)\b',re.I)
 SIMPLE = re.compile(r"\b(?:simple (?:way|words|language)|simpler|simplify|easy (?:way|words|language)|can't understand|cannot understand|cant understand|don't understand|dont understand)\b",re.I)
 FOLLOWUP = re.compile(r"^\s*(?:(?:i\s+)?(?:can'?t|cannot|don'?t|do not)\s+understand(?:[, .]|\s)+)?(?:please\s+)?(?:explain|tell me|make|summarize|summarise|simplify|describe)?\s*(?:it|that|this|the above|above|the previous answer|previous answer|more)?\s*(?:in\s+)?(?:more\s+)?(?:simple(?:r)?(?:\s+(?:way|words|language))?|easy(?:\s+(?:way|words|language))?|again|more|further|in detail|detail)?[.!?\s]*$",re.I)
 STOP=set("a an the and or is are was were this that these those it its in of for to on at by with as from my case document documents what which who when why how explain tell please happened happen day date timeline chronology generate make create simple words way language understand summary summarize summarise overview about information details detail give me can could should there did does do not".split())
-KEY = re.compile(r'\b(?:disput\w*|alleg\w*|claim\w*|pending|hearing|settlement|finding|award|invoice|payment|contract|agreement|inspect\w*|deliver\w*|trial|acceptance|evidence|petition\w*|respondent|order|judgment|filed|amount|loss|liability|Rs\.?|INR)\b',re.I)
+KEY = re.compile(r'\b(?:disput\w*|alleg\w*|claim\w*|pending|hearing|settlement|finding|award|invoice|payment|contract|agreement|inspect\w*|deliver\w*|trial|acceptance|evidence|petition\w*|respondents?|order|judgment|filed|amount|loss|liability|Rs\.?|INR)\b',re.I)
+ORDER_RESULT = re.compile(r'\b(?:appeal|petition|suit|application) (?:is |stands )(?:accordingly |hereby )?(?:allowed|dismissed|disposed of)|\b(?:we|this court) (?:accordingly )?(?:allow|dismiss|set aside)\b',re.I)
 STATUS = re.compile(r'\b(?:remains pending|case is pending|next hearing|no final (?:finding|order|judgment)|no signed settlement|no final finding|no final acceptance|not an award|no final conclusion|case remains)\b',re.I)
 DISPUTE = re.compile(r"\b(?:disput\w*|deni\w*|contest\w*|contradict\w*|alleg\w*|opposes?|reject\w*)\b",re.I)
-MONEY = re.compile(r"(?:₹|\bINR\b|\bRs\.?\s*\d|\b(?:amount|loan|payment|invoice|compensation|damages|refund|interest)\b)",re.I)
-PROCEDURE = re.compile(r"\b(?:hearing|petition filed|filed|order|adjourn\w*|proceedings|listed|directions?|trial|judgment)\b",re.I)
-POSITION = re.compile(r"\b(?:petitioner|respondent|plaintiff|defendant|claimant|applicant|complainant)\b",re.I)
-ISSUE = re.compile(r"\b(?:subject|dispute|breach|claim|alleg\w*|contend\w*|issue|relief|contract|agreement)\b",re.I)
-EVIDENCE = re.compile(r"\b(?:receipt|exhibit|annexure|invoice|bank transaction|written reply|email|letter|documentary evidence|affidavit|inspection report)\b",re.I)
+MONEY = re.compile(r"(?:₹|\bINR\b|\bRs\.?\s*\d|\b(?:amount\s+(?:due|paid|claimed|payable|outstanding|of money)|loan|payments?|invoice|compensation|damages|refund|interest\s+(?:rate|on (?:the )?(?:loan|amount|payment)))\b)",re.I)
+PROCEDURE = re.compile(r"\b(?:hearing|petition filed|filed|order|adjourn\w*|proceedings|listed|directions?|trial|judgment|(?:appeal|petition|suit|application) (?:is |stands )(?:accordingly |hereby )?(?:allowed|dismissed|disposed of)|set aside)\b",re.I)
+POSITION = re.compile(r"\b(?:petitioners?|respondents?|plaintiffs?|defendants?|appellants?|claimants?|applicants?|complainants?)\b",re.I)
+ISSUE = re.compile(r"\b(?:subject|disput\w*|breach|claim\w*|alleg\w*|contend\w*|issue|relief|contract|agreement|ownership|inheritance|property|declaration|DNA test)\b",re.I)
+EVIDENCE = re.compile(r"\b(?:receipt|exhibit|annexure|invoice|bank transaction|written reply|email|letter|documentary evidence|affidavit|inspection report|registered will|will dated|DNA test|DNA report|expert report)\b",re.I)
 
-SENTENCE = re.compile(r'(?<!Pvt\.)(?<!Ltd\.)(?<!Mr\.)(?<!Mrs\.)(?<!Dr\.)(?<!No\.)(?<!Rs\.)(?<=[.!?])\s+(?=[A-Z0-9])')
+SENTENCE = re.compile(r'(?<!Pvt\.)(?<!Ltd\.)(?<!Mr\.)(?<!Mrs\.)(?<!Ms\.)(?<!Smt\.)(?<!Dr\.)(?<!Sr\.)(?<!No\.)(?<!Nos\.)(?<!vs\.)(?<!v\.)(?<!Hon\.)(?<!\b[A-Z]\.)(?<!No\.)(?<!Rs\.)(?<=[.!?])\s+(?=[A-Z0-9])')
 
 def clean(text):
     return re.sub(r'\s+', ' ', str(text or '')).strip()
@@ -51,7 +52,7 @@ def requested_dates(question):
 
 def is_followup(question):
     q=clean(question)
-    return bool(q and (FOLLOWUP.fullmatch(q) or re.fullmatch(r'(?:why|how|why is that|(?:please )?(?:explain|describe|tell me) (?:in (?:more )?detail(?:s)?|clearly|exactly)(?: what happen(?:ed|s)?(?: exact(?:ly)?)?)?|(?:please )?(?:explain|tell me|describe) what (?:exactly )?happen(?:ed|s)?(?: (?:exact(?:ly)?|in detail|on that day))?|what exactly happen(?:ed|s)?|what happen(?:ed|s)?(?: on that day| exactly)|what does (?:that|it|this) mean|explain more|tell me more|more details|i (?:can\x27t|cannot|cant|don\x27t|dont) understand)[?! .]*',q,re.I)))
+    return bool(q and (re.fullmatch(r'(?:what|what\s+does\s+this\s+mean|what\s+do\s+you\s+mean|explain\s+(?:this|that|the above)\s+(?:section|paragraph|passage|answer))?[?! .]*',q,re.I) or FOLLOWUP.fullmatch(q) or re.fullmatch(r'(?:why|how|why is that|(?:please )?(?:explain|describe|tell me) (?:in (?:more )?detail(?:s)?|clearly|exactly)(?: what happen(?:ed|s)?(?: exact(?:ly)?)?)?|(?:please )?(?:explain|tell me|describe) what (?:exactly )?happen(?:ed|s)?(?: (?:exact(?:ly)?|in detail|on that day))?|what exactly happen(?:ed|s)?|what happen(?:ed|s)?(?: on that day| exactly)|what does (?:that|it|this) mean|explain more|tell me more|more details|i (?:can\x27t|cannot|cant|don\x27t|dont) understand)[?! .]*',q,re.I)))
 
 def focus(question,history):
     """Reuse an independently meaningful earlier question on a pure follow-up."""
@@ -78,18 +79,142 @@ def safe_md(text):
 def format_piece(text, i, size=310):
     return safe_md(trim(text,size))+f' [S{i}]'
 
+# PDF extraction wraps sentences at arbitrary horizontal line breaks. Strip
+# page furniture, preserve explicit paragraphs/fields/dates, then split sentences.
+PAGE_FURNITURE = re.compile(r'^\s*(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*/\s*\d+)\s*$',re.I)
+FIELD = re.compile(r'^(?:subject|issue|background|petitioner|respondent|plaintiff|defendant|appellant|claimant|applicant|complainant|case (?:no\.?|number)|court|date|amount|invoice\s*(?:no\.?|number)|total|evidence)\s*:',re.I)
+PARA = re.compile(r'^(?:Paragraph\s+\d+\s*|\d{1,3}[.)]\s+(?=[A-Z]))',re.I)
+DATE_LABEL = re.compile(r'(?<!\w)(?:\d{1,2}[\s./-]+(?:'+MONTH_PATTERN+r')[\s,./-]+(?:19|20)\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})\s*:',re.I)
+END = re.compile(r'[.!?]["”’\')\]]*$')
+EXCERPT_INSTRUCTION = re.compile(r'\b(?:explain|summari[sz]e|simplify|describe|what (?:is|does)|tell me)\b',re.I)
+
+def excerpt_question(question):
+    q=str(question or '').strip()
+    # A long passage with a separate instruction is an explanation request,
+    # not a date lookup merely because the pasted passage contains dates.
+    if len(q)<180:return False
+    if not EXCERPT_INSTRUCTION.search(q[:100]+' '+q[-130:]):return False
+    return '\n' in q or len(SENTENCE.split(clean(q)))>=3
+
+def question_dates(question):
+    return () if excerpt_question(question) else requested_dates(question)
+
+def blocks(text):
+    raw=str(text or '').replace('\r','\n')
+    # Page headers sometimes appear inline between two halves of a sentence.
+    raw=re.sub(r'\bPage\s+\d+\s+of\s+\d+\b',' ',raw,flags=re.I)
+    raw=re.sub(r'(?<=\S)\s+(?=Paragraph\s+\d+\b)','\n',raw,flags=re.I)
+    # Labelled dates in text can be inline (e.g. DOCX extraction).
+    raw=DATE_LABEL.sub(lambda m:'\n'+m.group(0),raw)
+    # Preserve adjacent labelled party fields even without line breaks.
+    raw=re.sub(r'(?<=\S)\s+(?=(?:Petitioner|Respondent|Plaintiff|Defendant|Appellant|Claimant|Subject)\s*:)','\n',raw,flags=re.I)
+    out=[];acc=[]
+    def flush():
+        if acc:
+            out.append(clean(' '.join(acc)));acc.clear()
+    for line in raw.splitlines():
+        line=clean(line)
+        if not line:
+            # Extracted PDFs often contain arbitrary blank lines. Finish a
+            # completed statement, but keep a wrapped partial sentence intact.
+            if acc and (END.search(acc[-1]) or FIELD.match(acc[0])):flush()
+            continue
+        if PAGE_FURNITURE.fullmatch(line):continue
+        if PARA.match(line) or FIELD.match(line) or DATE_LABEL.match(line):
+            flush()
+            line=PARA.sub('',line)
+        if not line:continue
+        if acc and FIELD.match(acc[0]) and not END.search(acc[-1]) and re.match(r'(?:The|This|In|On|He|She|They)\s',line):
+            flush()
+        # PDF line wraps: never split at an ordinary single newline.
+        acc.append(line)
+    flush()
+    return out
+
+def complete_statement(text):
+    text=clean(text)
+    if len(text)<10:return False
+    if FIELD.match(text):return bool(END.search(text) or (len(text)<=200 and not re.search(r'\b(?:the|a|an|of|to|for|by|with|and|or|that|in|from)\s*$',text,re.I)))
+    if DATE_LABEL.match(text):return bool(END.search(text))
+    if not END.search(text):return False
+    # Mid-chunk text often begins with a subordinate fragment. Avoid presenting
+    # it as a sentence, and reject fragments with unmatched closing brackets.
+    if not re.match(r'^[A-Z\d“"\(]',text):return False
+    if text.count(')')>text.count('(') or text.count(']')>text.count('['):return False
+    if len(text.split())<4 and not re.search(r'\b(?:allowed|dismissed|pending|disposed|granted|rejected)\b',text,re.I):return False
+    if re.match(r'^(?:And|Or|But|Which|Where|Wherein|However,?\s+the same)\b',text,re.I):return False
+    return True
+
 def sentences(text):
-    return [x.strip() for x in SENTENCE.split(clean(text)) if len(x.strip())>=25]
+    return [piece.strip() for block in blocks(text) for piece in SENTENCE.split(block) if complete_statement(piece)]
 
 def complete_text(text):
-    # A source chunk can end mid-word. Preserve only complete sentences in
-    # that situation, or indicate clearly that the excerpt is incomplete.
-    text=clean(text)
-    if not text or text[-1] in '.!?…':return text
-    complete=[x for x in SENTENCE.split(text) if x.endswith(('.', '!', '?'))]
-    if complete:return ' '.join(complete)
-    prefix=text.rsplit(' ',1)[0] if ' ' in text else ''
-    return prefix.rstrip(',;:')+'…' if prefix else ''
+    return ' '.join(sentences(text))
+
+# Carefully limited substitutions: no invented persons, facts, outcomes,
+# dates, money or legal findings. In ambiguous constructions keep source text.
+_PLAIN = (
+    (r'\bthe learned Senior Counsel\b','the senior lawyer'),
+    (r'\bthe learned counsel\b','the lawyer'),
+    (r'\blearned counsel\b','lawyer'),
+    (r'\bappearing for\b','representing'),
+    (r'\bseeking declaration of ownership\b','asking the court to declare ownership'),
+    (r'\bseeking a declaration of ownership\b','asking the court to declare ownership'),
+    (r'\barrayed\b','named'),
+    (r'\bin the Suit\b','in the case'),
+    (r'\bclaimed himself to be\b','claimed to be'),
+    (r'\bclaimed herself to be\b','claimed to be'),
+    (r'\bas such he is disentitled from\b','therefore, in their view, he is not entitled to'),
+    (r'\bas such she is disentitled from\b','therefore, in their view, she is not entitled to'),
+    (r'\bset up an exclusive claim on the property based on\b','claimed that they alone were entitled to the property, relying on'),
+    (r'\bleft behind by late\b','left by the late'),
+    (r'\binter alia\b','among other things'),
+    (r'\bthereafter\b','after that'),
+    (r'\bhereinabove\b','above'),
+    (r'\bthe instant case\b','this case'),
+    (r'\bthe present suit\b','this case'),
+    (r'\bde novo\b','afresh'),
+    (r'\bsubject himself to the DNA test\b','undergo the DNA test'),
+    (r'\bsubject herself to the DNA test\b','undergo the DNA test'),
+)
+def plain_statement(text):
+    text=clean(text).strip(' :;')
+    for pattern,replacement in _PLAIN:
+        text=re.sub(pattern,replacement,text,flags=re.I)
+    # A court recording that it heard a lawyer is not evidence of a party's
+    # position or of the outcome.
+    text=re.sub(r'^Heard\s+','The court heard ',text,flags=re.I)
+    text=re.sub(r'^Also heard\s+','The court also heard ',text,flags=re.I)
+    if re.search(r'\bwill\b.{0,130}\bexecuted by\b',text,re.I):
+        text=re.sub(r'\bexecuted by\b','made by',text,flags=re.I)
+    return text[:1].upper()+text[1:] if text else text
+
+def format_statement(text,i):
+    # Do not crop the middle of a complete legal statement simply to fit an
+    # arbitrary character count; citations refer to the whole source sentence.
+    return safe_md(plain_statement(text))+f' [S{i}]'
+
+def who_question(question):
+    match=re.fullmatch(r'\s*who\s+(?:is|was)\s+(.+?)(?:\s+(?:in|from)\s+(?:this|the|my)\s+case)?[?!.\s]*',question,re.I)
+    if not match:return ''
+    name=re.sub(r'^(?:Mr|Mrs|Ms|Dr|Smt|Shri)\.?\s+','',match.group(1),flags=re.I).strip()
+    return name if 1<=len(name.split())<=6 and len(name)>=3 else ''
+
+def person_answer(question,items):
+    name=who_question(question)
+    if not name:return None
+    name_pattern=r'(?<!\w)'+r'\s+'.join(re.escape(w) for w in name.split())+r'(?!\w)'
+    exact=[(i,p) for i,_,p in items if re.search(name_pattern,p,re.I)]
+    if not exact:return 'I could not find a complete statement identifying '+safe_md(name)+' in the retrieved case passages.'
+    # Extract the role immediately following the exact name, never a different
+    # person's role elsewhere in the same passage.
+    role=re.compile(r'((?:Mr\.|Mrs\.|Ms\.|Dr\.|Smt\.|Shri)\s+)?('+name_pattern+r')\s*,?\s+(?:the\s+)?(?:learned\s+)?(senior\s+counsel|counsel|advocate|lawyer)\s+(?:appearing\s+for|representing|for)\s+(?:the\s+)?((?:appellant|plaintiff|respondents?|defendants?|petitioner|applicant|claimant|complainant)(?:\s*\([^)]+\))?)',re.I)
+    for i,p in exact:
+        m=role.search(p)
+        if m:
+            title=(m.group(1) or '')+m.group(2)
+            return '### '+safe_md(title)+'\n\n'+safe_md(title+' is identified in the case document as the '+('senior lawyer' if 'senior' in m.group(3).lower() else 'lawyer')+' representing the '+m.group(4)+'.')+f' [S{i}]'
+    return '### What the case records say about '+safe_md(name)+'\n\n'+'\n\n'.join('- '+format_statement(p,i) for i,p in exact[:3])
 
 def parties(sources):
     for i,source in enumerate(sources,1):
@@ -102,22 +227,19 @@ def parties(sources):
 def extract_events(sources):
     out=[]
     for i,source in enumerate(sources,1):
-        raw=source.get('content','')
-        blocks=re.split(r'\n+|(?=\bParagraph \d+\b)',raw)
-        for block in blocks:
-            body=re.sub(r'^Paragraph \d+\s*','',clean(block),flags=re.I)
-            if not body:continue
-            marks=[(a,b,d) for a,b,d in dates(body) if re.match(r'\s*:',body[b:])]
+        for block in blocks(source.get('content','')):
+            marks=[(a,b,d) for a,b,d in dates(block) if re.match(r'\s*:',block[b:])]
             for n,(a,b,d) in enumerate(marks):
-                part=body[b:marks[n+1][0] if n+1<len(marks) else len(body)].lstrip(' :')
-                if len(part)>=12:
-                    out.append((d,i,trim(part,340),part))
+                part=block[b:marks[n+1][0] if n+1<len(marks) else len(block)].lstrip(' :')
+                pieces=SENTENCE.split(part)
+                good=[p for p in pieces if complete_statement(p) or (len(p.split())>=2 and END.search(p) and p[:1].isupper())]
+                # Dates are explicit headings; preserve a short complete event.
+                if good:out.append((d,i,' '.join(good),' '.join(good)))
             if not marks:
-                for part in sentences(body) or [body]:
+                for part in sentences(block):
                     found=dates(part)
-                    if found and len(part)>=15 and (KEY.search(part) or PROCEDURE.search(part) or POSITION.search(part)):
-                        for _,_,d in found:
-                            out.append((d,i,trim(part,340),part))
+                    if found and (KEY.search(part) or PROCEDURE.search(part) or POSITION.search(part) or EVIDENCE.search(part)):
+                        for _,_,d in found:out.append((d,i,part,part))
     seen=set();result=[]
     for x in sorted(out,key=lambda e:(e[0],e[1])):
         k=(x[0],clean(x[2]).casefold())
@@ -128,20 +250,55 @@ def extract_events(sources):
 def candidates(sources):
     out=[];seen=set()
     for i,source in enumerate(sources,1):
-        raw=source.get('content','')
-        # Preserve paragraph/line boundaries; don't accidentally join unrelated
-        # assertions or discard unpunctuated OCR fields and document headings.
-        blocks=re.split(r'\n+|(?=\bParagraph \d+\b)',raw)
-        pos=0
-        for block in blocks:
-            block=re.sub(r'^Paragraph \d+\s*','',clean(block),flags=re.I)
-            if not block:continue
-            parts=sentences(block) or ([block] if len(block)>=12 else [])
-            for part in parts:
-                k=part.casefold()
-                if k in seen or re.fullmatch(r'(?:page \d+ of \d+|testing only.*)',part,re.I):continue
-                seen.add(k);out.append((i,pos,part));pos+=1
+        parts=sentences(source.get('content',''))
+        grouped=[]
+        for part in parts:
+            # A pronoun-led continuation of the opening sentence belongs with
+            # that statement, so readers know who the pronoun refers to.
+            if grouped and opening_statement(grouped[-1]) and re.match(r'^(?:He|She|They)\s',part) and len(grouped[-1])+len(part)<1200:
+                grouped[-1]+=' '+part
+            else:grouped.append(part)
+        for pos,part in enumerate(grouped):
+            # A labelled date may be followed by more statements; preserve
+            # factual attribution and avoid repeated overlapping extracts.
+            k=clean(part).casefold()
+            if k in seen or PAGE_FURNITURE.fullmatch(part) or re.fullmatch(r'testing only.*',part,re.I):continue
+            if len(part)>1400:continue
+            seen.add(k);out.append((i,pos,part))
     return out
+
+def source_position(source,i):
+    return (str(source.get('document_id') or source.get('filename') or ''),
+            source.get('page_no') or 0,source.get('chunk_no') or 0,source.get('window_start') or 1,i)
+
+def opening_statement(text):
+    return bool(re.search(r'\b(?:filed|instituted|brought|commenced)\b.{0,140}\b(?:seek\w*|claim\w*|declaration|ownership|suit|petition|relief)\b|\b(?:suit|petition|case)\b.{0,90}\b(?:seeking|for declaration|concerns|regarding|arises out of)\b',text,re.I) or re.match(r'^(?:Subject|Issue|Background)\s*:',text,re.I))
+
+def passage_explanation(question,sources,items):
+    # Explain each complete sentence of the actual pasted passage, adding
+    # citations only where that sentence matches indexed content. No loose
+    # similarity matching that could replace a denial or a number.
+    # Remove a separate trailing instruction, even if it starts lowercase
+    # immediately after the last sentence of the pasted source.
+    passage=re.sub(r'(?<=[.!?])\s+(?:please\s+)?(?:explain|summari[sz]e|simplify|describe|tell me|what does)\b[^.!?]{0,140}[.!?\s]*$', '', question,flags=re.I)
+    passage=re.sub(r'^\s*(?:please\s+)?(?:explain|summari[sz]e|simplify|describe)\b[^:\n]{0,80}:\s*','',passage,flags=re.I)
+    supplied=sentences(passage)
+    if not supplied:
+        return 'I could not identify a complete sentence in the passage. Please paste a little more of the paragraph.'
+    result=[];unmatched=False
+    for part in supplied[:12]:
+        key=clean(part).casefold()
+        match=next(((i,p) for i,_,p in items if key in clean(p).casefold()),None)
+        if match:
+            result.append('- '+format_statement(part,match[0]))
+        else:
+            result.append('- '+safe_md(plain_statement(part)))
+            unmatched=True
+    heading='### Explanation in simple language'
+    if unmatched:
+        result.append('Points without a source reference are from the passage you pasted, not a verified match to an indexed document.')
+    return heading+'\n\n'+'\n\n'.join(result)
+
 
 def evidence_sections(sources, max_per_section=3):
     """Categorized quotations; labels never imply a finding or resolved dispute.
@@ -159,17 +316,20 @@ def evidence_sections(sources, max_per_section=3):
     ]
     used=set(); selected={}
     def importance(index,p):
-        if index==0:return 3 if re.match(r'(?:subject|issue|background)\s*:',p,re.I) else 0
-        if index==1:return 4 if re.match(r'(?:petitioner|respondent|plaintiff|defendant|claimant|applicant|complainant)\s*:',p,re.I) else 0
+        if index==0:return 8 if re.match(r'(?:subject|issue|background)\s*:',p,re.I) else (6 if opening_statement(p) else 0)
+        if index==1:return 7 if FIELD.match(p) else (5 if re.search(r'\b(?:claimed to be|claimed himself to be|named|arrayed|denied that|set up an exclusive claim|represented by)\b',p,re.I) else 0)
         if index==3:return 4 if re.search(r'(?:₹|\bINR\s*|\bRs\.?\s*)\d',p,re.I) else 0
+        if index==4:return 6 if ORDER_RESULT.search(p) else (4 if re.search(r'\b(?:DNA test|application|directed|ordered)\b',p,re.I) else 0)
         if index==6:return 4 if re.search(r'\b(?:pending|no final|next hearing)\b',p,re.I) else 0
         return 0
-    for index in (6,3,2,0,1,4,5):
+    for index in (0,6,3,2,1,4,5):
         label,pattern=definitions[index]
         matched=[(i,p) for i,_,p in items if pattern.search(p) and clean(p).casefold() not in used]
         # Reserve explicit labels and numeric amounts, then choose distinct
         # statements rather than generic repeated headers.
-        ranked=sorted(matched,key=lambda t:(-importance(index,t[1]),-min(len(t[1]),280),t[0]))
+        if index==0 and any(opening_statement(p) for _,p in matched):
+            matched=[(i,p) for i,p in matched if opening_statement(p)]
+        ranked=sorted(matched,key=lambda t:(-importance(index,t[1]), source_position(sources[t[0]-1],t[0]) if index in (0,1) else ('',0,0,0,t[0]),-min(len(t[1]),280)))
         chosen=[]
         for i,part in ranked:
             key=clean(part).casefold()
@@ -178,8 +338,9 @@ def evidence_sections(sources, max_per_section=3):
             # should a subject header be classified as a competing account.
             if index in (2,3) and re.match(r'(?:subject|issue|background)\s*:',part,re.I):continue
             if index==3 and not importance(index,part) and DISPUTE.search(part):continue
+            if index==1 and re.match(r'^(?:Also )?Heard\b',part,re.I):continue
             used.add(key);chosen.append((i,part))
-            if len(chosen)>=max_per_section:break
+            if len(chosen)>=(min(max_per_section,1) if index==0 else max_per_section):break
         if chosen:selected[index]=(label,chosen)
     return [selected[n] for n in range(len(definitions)) if n in selected]
 
@@ -188,16 +349,21 @@ def rank(items, query):
     return sorted(items,key=lambda p:(-len(terms(p[2])&keywords),-len(KEY.findall(p[2])),p[0],p[1]))
 
 def summarize(question,sources,focused=None):
-    if not sources:
+    if not sources and not excerpt_question(focused or question):
         return 'No matching indexed passage was found. Try a specific date, document name or issue, or index the missing document.'
     focus_q=focused or question
     txt=question+' '+focus_q
-    highlights=requested_dates(focus_q) or requested_dates(question)
+    if excerpt_question(focus_q):
+        return passage_explanation(focus_q,sources,candidates(sources))+'\n\nStatements made by the parties are not necessarily court findings.'
+    highlights=question_dates(focus_q) or question_dates(question)
     chronology=bool(TIMELINE.search(txt))
     overview=bool(OVERVIEW.search(txt) or (is_followup(question) and focus_q==question))
     events=extract_events(sources)
     items=candidates(sources)
     lines=[]
+    if not highlights and not chronology and not overview:
+        person=person_answer(focus_q,items)
+        if person:return person
     if highlights:
         lines.append('### What the records say about '+', '.join(d.strftime('%d %B %Y') for d in highlights))
         matched=[x for x in events if x[0] in highlights]
@@ -205,7 +371,7 @@ def summarize(question,sources,focused=None):
             for d,i,short,full in matched[:6]:
                 # Select additional sentences within that exact dated block,
                 # without treating its author\'s statement as an established fact.
-                lines.append('- '+format_piece(full,i,630))
+                lines.append('- '+format_statement(full,i))
             # A dated list item may be brief while the surrounding narrative
             # explains the same date and the competing account. Preserve both.
             event_words=set().union(*(terms(x[3]) for x in matched))
@@ -227,51 +393,68 @@ def summarize(question,sources,focused=None):
             if related:
                 lines.append('### Related context from the records')
                 for _,__,i,part in sorted(related)[:4]:
-                    lines.append('- '+format_piece(part,i,530))
+                    lines.append('- '+format_statement(part,i))
         else:
             matching=[p for p in items if set(requested_dates(p[2]))&set(highlights)]
             if matching:
-                lines.extend('- '+format_piece(p[2],p[0],420) for p in matching[:5])
+                lines.extend('- '+format_statement(p[2],p[0]) for p in matching[:5])
             else:
                 lines.append('No retrieved passage explicitly matches that date.')
     if chronology:
         lines.append('### Timeline from the retrieved records')
         if events:
             for d,i,short,full in events[:16]:
-                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_piece(short,i))
+                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_statement(short,i))
         else:
             lines.append('No explicit dated event was identified in the retrieved passages.')
     elif overview and not highlights:
         lines.append('### Case summary')
-        simple=bool(SIMPLE.search(question))
-        sections=evidence_sections(sources,1 if simple else 2)
+        simple=bool(SIMPLE.search(txt) or is_followup(question))
+        sections=evidence_sections(sources,2 if simple else 3)
         if sections:
             for label,entries in sections:
                 lines.append('#### '+label)
-                lines.extend('- '+format_piece(p,i,460 if simple else 640) for i,p in entries)
+                lines.extend('- '+format_statement(p,i) for i,p in entries)
         else:
             for i,_,p in rank(items,focus_q)[:5]:
-                lines.append('- '+format_piece(p,i,420))
-        if events:
+                lines.append('- '+format_statement(p,i))
+        if events and not simple:
             lines.append('#### Key dates')
             limit=5 if simple else 10
             chosen=events if len(events)<=limit else events[:limit-1]+events[-1:]
             for d,i,short,full in chosen:
-                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_piece(short,i,360))
+                lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_statement(short,i))
+        if not sections and not items:
+            lines.append('The retrieved text is incomplete. Try opening the full document or re-indexing it.')
         if not any(STATUS.search(p) for _,_,p in items):
-            lines.append('The retrieved material does not establish the final outcome or next hearing.')
+            if any(ORDER_RESULT.search(p) for _,_,p in items):
+                lines.append('The quoted orders may address an application or appeal rather than finally resolve the whole dispute. Check the complete judgment for the scope of the order.')
+            else:lines.append('The case passages do not clearly establish the final outcome or next hearing.')
     elif not highlights:
         keywords=terms(focus_q)
         matched=[p for p in rank(items,focus_q) if keywords&terms(p[2])]
-        lines.append('### Relevant facts')
+        lines.append('### Answer from the case records')
         if not matched and keywords & {'amount','sum','money','financial','payment','payments','paid','outstanding','repayment','loan','invoice','receipt'}:
             # Related financial records can clarify a financial question,
             # but a match is not proof of the exact balance or liability.
             matched=[p for p in rank(items,focus_q) if MONEY.search(p[2])][:4]
             if matched:lines.append('Related financial records (not a calculated or verified balance):')
+            else:
+                # Invoice/form records may have structured text with no period.
+                # Show it explicitly as recorded text, not a finding or balance.
+                records=[]
+                for i,source in enumerate(sources,1):
+                    for b in blocks(source.get('content','')):
+                        if 8<=len(b)<=160 and MONEY.search(b) and re.search(r'\d',b) and not END.search(b):
+                            records.append((i,b))
+                if records:
+                    return '### Related financial records\n\n'+'\n\n'.join('- Recorded text: '+safe_md(p)+f' [S{i}]' for i,p in records[:4])+'\n\nThese records do not establish a verified balance.'
         if matched:
-            for i,_,p in matched[:8]:lines.append('- '+format_piece(p,i,520))
+            max_match=max(len(terms(p)&keywords) for _,_,p in matched)
+            matched=[x for x in matched if len(terms(x[2])&keywords)>=max(1,max_match-1)] or matched
+            for i,_,p in matched[:4]:lines.append('- '+format_statement(p,i))
         else:
             lines.append('No retrieved sentence clearly answers that question. Try a more specific keyword or date.')
     lines.append('These points summarize only the retrieved documents; disputed statements are not court findings.')
     return '\n\n'.join(lines)
+
