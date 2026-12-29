@@ -4,7 +4,7 @@ import CloudChat from './CloudChat.jsx'
 import PublicLanding, { EntranceBrand } from './PublicLanding.jsx'
 import { initialEntranceView, showPublicEntrance } from './entranceState.js'
 const OriginalWorkspace = lazy(() => import('./OriginalContext.jsx'))
-import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword } from './client.js'
+import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword, MIN_PASSWORD_LENGTH, validateNewPassword } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
 const callback = new URL(location.href)
@@ -39,17 +39,13 @@ function Shell({children,onHome}) {
 }
 function Password({value,setValue,label='Password',fresh=false}) {
   const [shown,setShown]=useState(false)
-  return <label className="jc-field"><span>{label}</span><span className="jc-input-wrap"><LockKeyhole size={17}/><input autoComplete={fresh?'new-password':'current-password'} required type={shown?'text':'password'} minLength={fresh?15:1} maxLength={72} value={value} onChange={e=>setValue(e.target.value)} placeholder={fresh?'At least 15 characters':'Enter your password'}/><button type="button" className="jc-eye" aria-label={shown?'Hide password':'Show password'} onClick={()=>setShown(s=>!s)}>{shown?<EyeOff size={17}/>:<Eye size={17}/>}</button></span></label>
+  return <label className="jc-field"><span>{label}</span><span className="jc-input-wrap"><LockKeyhole size={17}/><input autoComplete={fresh?'new-password':'current-password'} required type={shown?'text':'password'} minLength={fresh?MIN_PASSWORD_LENGTH:1} maxLength={72} value={value} onChange={e=>setValue(e.target.value)} placeholder={fresh?'At least 8 characters':'Enter your password'}/><button type="button" className="jc-eye" aria-label={shown?'Hide password':'Show password'} onClick={()=>setShown(s=>!s)}>{shown?<EyeOff size={17}/>:<Eye size={17}/>}</button></span></label>
 }
 function Email({email,setEmail}) {
   return <label className="jc-field"><span>Email address</span><span className="jc-input-wrap"><Mail size={17}/><input type="email" required maxLength={254} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></span></label>
 }
 function Action({children,disabled=false}) {return <button className="jc-auth-button jc-primary" disabled={disabled} type="submit">{children}<ArrowRight size={18}/></button>}
 function Notice({error,message}) {return <>{error&&<p role="alert" className="jc-auth-error">{error}</p>}{message&&<p role="status" className="jc-auth-success"><CheckCircle2 size={17}/>{message}</p>}</>}
-function safePassword(p,c) {
-  if (p!==c) throw new Error('The passwords do not match.')
-  if (p.length<15 || new TextEncoder().encode(p).length>72) throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
-}
 export function Login({client,session,recovery,callbackError,callbackMessage,leaveRecovery,initialMode,onHome}) {
   const [mode,setMode]=useState(recovery?'reset':(pendingRecovery||(recoveryRequested&&callbackError))?'recoveryCode':pendingSignup?'signupCode':initialMode==='register'?'register':'login'),[email,setEmail]=useState(''),[pass,setPass]=useState(''),[confirm,setConfirm]=useState(''),[code,setCode]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState(callbackError||''),[message,setMessage]=useState(callbackMessage||'')
@@ -64,7 +60,7 @@ export function Login({client,session,recovery,callbackError,callbackMessage,lea
         if(error)throw new Error(authError(error))
         setPass('')
       }else if(mode==='register'){
-        safePassword(pass,confirm)
+        validateNewPassword(pass,confirm)
         const {data,error}=await client.auth.signUp({email:normalizeEmail(email),password:pass,options:{emailRedirectTo:location.origin+'/'}})
         if(error)throw new Error(authError(error))
         // An immediate session is a configuration fault, not verified registration.

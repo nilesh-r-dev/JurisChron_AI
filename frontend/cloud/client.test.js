@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, verifyEmailCode, setAccountPassword } from './client.js'
+import { idPath, validateFile, request, currentSession, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, verifyEmailCode, setAccountPassword, MIN_PASSWORD_LENGTH, validateNewPassword } from './client.js'
 test('IDs and supported file types',()=>{
  assert.throws(()=>idPath('../private'))
  assert.equal(idPath('00000000-0000-4000-8000-000000000a01'),'00000000-0000-4000-8000-000000000a01')
@@ -61,7 +61,7 @@ test('Google user can set a password on the same verified account, no new accoun
  let calls=0
  const c={auth:{getSession:async()=>({data:{session}}),updateUser:async(parameters)=>{calls++;assert.deepEqual(parameters,{password:'a-long-fixture-password'});return {data:{user:{id:'a'}},error:null}}}}
  await assert.rejects(setAccountPassword(c,'b','a-long-fixture-password','a-long-fixture-password'),/session changed/)
- await assert.rejects(setAccountPassword(c,'a','short','short'),/15 characters/)
+ await assert.rejects(setAccountPassword(c,'a','short','short'),/8 characters/)
  await assert.rejects(setAccountPassword(c,'a','a-long-fixture-password','different'),/do not match/)
  await setAccountPassword(c,'a','a-long-fixture-password','a-long-fixture-password')
  assert.equal(calls,1)
@@ -89,4 +89,21 @@ test('a mismatched verified email is rejected and unintended session removed',as
  const client={auth:{verifyOtp:async()=>({data:{session:{user:{email:'other@example.invalid'}}},error:null}),signOut:async()=>{signedOut=true;return {error:null}}}}
  await assert.rejects(verifySignupCode(client,'new@example.invalid','123456'),/could not be completed for this email/)
  assert.equal(signedOut,true)
+})
+
+test('new password policy accepts eight or more characters, preserves bcrypt byte limit and confirmation',async()=>{
+ assert.equal(MIN_PASSWORD_LENGTH,8)
+ for(const p of ['Ab3!xyz','😀😀😀😀']) assert.throws(()=>validateNewPassword(p,p),/8 characters/)
+ for(const p of ['Ab3!xyzQ','a-long-fixture-password','é'.repeat(8),'x'.repeat(72)]) assert.doesNotThrow(()=>validateNewPassword(p,p))
+ assert.throws(()=>validateNewPassword('x'.repeat(73),'x'.repeat(73)),/72 UTF-8 bytes/)
+ assert.throws(()=>validateNewPassword('é'.repeat(37),'é'.repeat(37)),/72 UTF-8 bytes/)
+ assert.throws(()=>validateNewPassword('Ab3!xyzQ','different'),/do not match/)
+ const session={user:{id:'a'},access_token:'fixture'}
+ const calls=[]
+ const c={auth:{getSession:async()=>({data:{session}}),updateUser:async(params)=>{calls.push(params);return {data:{user:{id:'a'}},error:null}}}}
+ await assert.rejects(setAccountPassword(c,'a','Ab3!xyz','Ab3!xyz'),/8 characters/)
+ assert.equal(calls.length,0)
+ await setAccountPassword(c,'a','Ab3!xyzQ','Ab3!xyzQ')
+ assert.deepEqual(calls,[{password:'Ab3!xyzQ'}])
+ assert.match(authError({code:'weak_password'}),/8 characters/)
 })

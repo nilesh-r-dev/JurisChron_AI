@@ -124,16 +124,20 @@ export async function verifyRecoveryCode(client,email,code) {
 export async function verifySignupCode(client,email,code) {
   return verifyEmailCode(client,email,code,'signup')
 }
-export async function setAccountPassword(client,uid,password,confirm) {
+export const MIN_PASSWORD_LENGTH = 8
+export function validateNewPassword(password,confirm) {
   if(password!==confirm)throw new Error('The passwords do not match.')
-  if(password.length<15||new TextEncoder().encode(password).length>72)throw new Error('Use at least 15 characters and at most 72 UTF-8 bytes.')
+  if([...password].length<MIN_PASSWORD_LENGTH||new TextEncoder().encode(password).length>72)throw new Error('Use at least 8 characters and at most 72 UTF-8 bytes.')
+}
+export async function setAccountPassword(client,uid,password,confirm) {
+  validateNewPassword(password,confirm)
   await currentSession(client,uid)
   const {data,error}=await client.auth.updateUser({password})
   if(error)throw new Error(authError(error))
   if(data?.user?.id!==uid)throw new Error('Account verification failed. Sign in again.')
 }
 export function authError(error) {
-  const known = {invalid_credentials:'Incorrect email or password. If you registered with Google, continue with Google, then set a JurisChron password in your account profile. Otherwise use Forgot password.',email_not_confirmed:'Your password is not the issue: verify your email before signing in.',over_email_send_rate_limit:'Too many email requests. Please try later.',over_request_rate_limit:'Too many requests. Please try later.',weak_password:'Choose a stronger password of at least 15 characters.',same_password:'Choose a different password.',otp_expired:'This verification link or code has expired. Request a new one.',signup_disabled:'New registrations are currently disabled.',unexpected_failure:'The authentication service could not complete your request. Email delivery may be unavailable; please retry later.',email_address_not_authorized:'Email delivery is not available for this address yet. If you registered with Google, sign in with Google and set a password in your account profile.',reauthentication_needed:'For security, sign out and sign in again before changing your password.',reauthentication_not_valid:'Your recent sign-in could not be verified. Sign in again.',session_not_found:'Your session expired. Sign in again.',flow_state_not_found:'This link has expired or was opened in a different browser. Enter the recovery code instead.',flow_state_expired:'This link has expired. Request a new recovery code.'}
+  const known = {invalid_credentials:'Incorrect email or password. If you registered with Google, continue with Google, then set a JurisChron password in your account profile. Otherwise use Forgot password.',email_not_confirmed:'Your password is not the issue: verify your email before signing in.',over_email_send_rate_limit:'Too many email requests. Please try later.',over_request_rate_limit:'Too many requests. Please try later.',weak_password:'Choose a stronger password of at least 8 characters.',same_password:'Choose a different password.',otp_expired:'This verification link or code has expired. Request a new one.',signup_disabled:'New registrations are currently disabled.',unexpected_failure:'The authentication service could not complete your request. Email delivery may be unavailable; please retry later.',email_address_not_authorized:'Email delivery is not available for this address yet. If you registered with Google, sign in with Google and set a password in your account profile.',reauthentication_needed:'For security, sign out and sign in again before changing your password.',reauthentication_not_valid:'Your recent sign-in could not be verified. Sign in again.',session_not_found:'Your session expired. Sign in again.',flow_state_not_found:'This link has expired or was opened in a different browser. Enter the recovery code instead.',flow_state_expired:'This link has expired. Request a new recovery code.'}
   return known[error?.code] ?? 'Authentication could not be completed. Please retry or request a new verification email.'
 }
 
