@@ -9,7 +9,7 @@ MONTH_PATTERN = '|'.join(MONTHS) + '|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|no
 DATE_RE = re.compile(r'(?<!\d)(\d{1,2})[\s./-]+(' + MONTH_PATTERN + r')[\s,./-]+((?:19|20)\d{2})(?!\d)', re.I)
 NUM_DATE_RE = re.compile(r'(?<!\d)(\d{1,2})[./-](\d{1,2})[./-]((?:19|20)\d{2})(?!\d)')
 ISO_RE = re.compile(r'(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)')
-OVERVIEW = re.compile(r'\b(?:summa(?:rize|rise|ry)|overview|what happened|what is this case|explain (?:the |this |above )?(?:judgment|decision|facts of the case)|case details|case position|case status|explain (?:this|my|the) case)\b',re.I)
+OVERVIEW = re.compile(r'\b(?:summa(?:rize|rise|ry)|overview|what happened|what is this case|explain (?:the |this |above )?(?:judgment|decision|facts of the case)|case details|case position|case status|final (?:judgment|decision|verdict|order|outcome|ruling)|what (?:did the court decide|was the (?:decision|judgment|outcome|ruling|result))|who won|explain (?:this|my|the) case)\b',re.I)
 TIMELINE = re.compile(r'\b(?:timeline|chronology|chronological|sequence of events|dates of events)\b',re.I)
 SIMPLE = re.compile(r"\b(?:simple (?:way|words|language)|simpler|simplify|easy (?:way|words|language)|can't understand|cannot understand|cant understand|don't understand|dont understand)\b",re.I)
 FOLLOWUP = re.compile(r"^\s*(?:(?:i\s+)?(?:can'?t|cannot|don'?t|do not)\s+understand(?:[, .]|\s)+)?(?:please\s+)?(?:explain|tell me|make|summarize|summarise|simplify|describe)?\s*(?:it|that|this|the above|above|the previous answer|previous answer|more)?\s*(?:in\s+)?(?:more\s+)?(?:simple(?:r)?(?:\s+(?:way|words|language))?|easy(?:\s+(?:way|words|language))?|again|more|further|in detail|detail)?[.!?\s]*$",re.I)
@@ -358,6 +358,10 @@ def summarize(question,sources,focused=None):
     highlights=question_dates(focus_q) or question_dates(question)
     chronology=bool(TIMELINE.search(txt))
     overview=bool(OVERVIEW.search(txt) or (is_followup(question) and focus_q==question))
+    if overview and not highlights and not chronology:
+        from backend.cloud_judgment_digest import digest
+        judgment=digest(question,sources,focus_q)
+        if judgment:return judgment
     events=extract_events(sources)
     items=candidates(sources)
     lines=[]

@@ -131,8 +131,15 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
         for doc in list(dict.fromkeys(str(x[2].get('document_id')) for x in ranked))[:4]:
             group=[x for x in ranked if str(x[2].get('document_id'))==doc]
             order=lambda x:(x[2].get('page_no') or 0,x[2].get('chunk_no') or 0,x[2].get('window_start') or 1)
-            add(min(group,key=order))
-            add(max(group,key=order))
+            ordered=sorted(group,key=order)
+            add(ordered[0])
+            add(ordered[-1])
+            # Formal judgments often split the opening facts and operative
+            # order at page boundaries. Reserve both adjacent passages.
+            from backend.cloud_judgment_digest import formal_header
+            if len(ordered)>1 and formal_header(ordered[0][2].get('content','')):
+                add(ordered[1])
+                add(ordered[-2])
         opening=next((x for x in ranked if any(cs.opening_statement(p) for p in cs.sentences(x[2]['content']))),None)
         if opening:add(opening)
         dated=[x for x in ranked if x[4]]
