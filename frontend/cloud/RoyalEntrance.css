@@ -100,8 +100,24 @@
 .jc-royal-auth .jc-auth-hero p { color: #d0d7e1; font-size: 15px; max-width: 460px; animation-delay: .16s; }
 .jc-royal-auth .jc-trust-row { color: #d9e0e9; margin-top: 24px; animation-delay: .24s; }
 .jc-royal-auth .jc-trust-row svg { color: #d5b477; }
-.jc-royal-auth .jc-auth-main { background: radial-gradient(ellipse at 95% 0%,#1a2b42 0%,transparent 60%),#0a1320; min-height: 100dvh; padding: clamp(21px, 3.8vw, 62px); }
-.jc-royal-auth .jc-auth-card { max-width: 480px; background: linear-gradient(145deg,#182637,#101b29 60%,#111a25); border: 1px solid #bba37c55; border-radius: 16px; box-shadow: 0 24px 70px #0004; backdrop-filter: none; animation: jc-royal-enter .55s ease both; }
+/* The photograph on the form side shines through the frosted panel. */
+.jc-royal-auth .jc-auth-main {
+  background: linear-gradient(130deg,#0a14233b 0%,#0a14236b 54%,#080f1ba8 100%), url('../src/assets/brand/legal-study.webp') center center / cover no-repeat, #0a1320;
+  min-height: 100dvh; padding: clamp(21px, 3.8vw, 62px);
+}
+/* One dark-tinted glass surface keeps labels readable over the image. */
+.jc-royal-auth .jc-auth-card {
+  max-width: 480px;
+  background: linear-gradient(145deg,rgba(32,48,66,.58),rgba(13,24,38,.64) 57%,rgba(13,21,33,.55));
+  border: 1px solid #d9c39c70; border-radius: 16px;
+  box-shadow: 0 24px 70px #0006, inset 0 1px 0 #ffffff26, inset 0 -1px 0 #ffffff0b;
+  -webkit-backdrop-filter: blur(17px) saturate(118%);
+  backdrop-filter: blur(17px) saturate(118%);
+  animation: jc-royal-enter .55s ease both;
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .jc-royal-auth .jc-auth-card { background: rgba(16,28,43,.88); }
+}
 .jc-royal-auth .jc-card-glow { display: none; }
 .jc-royal-auth .jc-auth-card::before { content: ""; position: absolute; top: 0; left: 8%; width: 84%; height: 1px; background: linear-gradient(90deg,transparent,#d5b477e0,transparent); animation: jc-royal-line 1.2s ease both; pointer-events: none; }
 .jc-royal-auth .jc-auth-card-inner { padding: clamp(22px,3.1vw,38px); }
@@ -113,8 +129,9 @@
 .jc-royal-auth .jc-primary:hover:not(:disabled) { background: #e8c993; box-shadow: 0 5px 20px #d5b47733; }
 .jc-royal-auth .jc-google { color: #182233; background: #f6f4f0; border-color: #f6f4f0; }
 .jc-royal-auth .jc-google:hover:not(:disabled) { background: #fff; }
-.jc-royal-auth .jc-secondary { background: #17283a; color: #e1e8f0; border-color: #b9a17b55; }
-.jc-royal-auth .jc-input-wrap, .jc-royal-auth .jc-field>input, .jc-royal-auth .jc-field select { background: #0c1521; border: 1px solid #778a9e55; border-radius: 8px; }
+.jc-royal-auth .jc-secondary { background: #243b5059; color: #e1e8f0; border-color: #b9a17b55; }
+.jc-royal-auth .jc-input-wrap, .jc-royal-auth .jc-field>input, .jc-royal-auth .jc-field select { background: #08111eb3; border: 1px solid #778a9e55; border-radius: 8px; }
+.jc-royal-auth .jc-field select option { background: #121f2e; color: #f1f5f9; }
 .jc-royal-auth .jc-input-wrap:focus-within { border-color: #d5b477; box-shadow: 0 0 0 3px #d5b47720; }
 .jc-royal-auth .jc-field>input:focus, .jc-royal-auth .jc-field select:focus { outline-color: #d5b477; }
 .jc-royal-auth .jc-field input::placeholder { color: #9baab9; }
