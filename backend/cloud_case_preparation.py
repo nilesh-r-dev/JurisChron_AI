@@ -1,0 +1,290 @@
+"""Private, rule-based litigation preparation over the existing owner-only index.
+
+This is evidence-gap screening, not a legal merits prediction. It neither
+calls external models nor makes binding findings about parties or evidence.
+"""
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from backend import cloud_case_summary as cs, cloud_judgment_digest as jd
+
+PREP = re.compile(
+    r"\b(?:case preparation|prepare (?:for )?(?:my|this|the) (?:case|hearing|trial)|"
+    r"(?:analy[sz]e|assess|review|evaluate) (?:my|this|the) case|case (?:strengths?|weakness(?:es)?|strategy|risks?|gaps?)|"
+    r"strengths? (?:and|&) weaknesses|(?:weakness(?:es)?|weak points?|mistakes?|risks?|gaps?) (?:in|of) (?:my|this|the) case|"
+    r"where (?:am i|i am|is my case|is the case) weak|where i (?:made|make) mistakes?|(?:what is|what are) my weaknesses?|where (?:did|have) i (?:go wrong|make (?:a )?mistakes?)|"
+    r"what (?:did i do wrong|went wrong)|"
+    r"(?:can|could|should|will) i (?:win|lose) (?:my|this|the) case|(?:how|what) (?:can|do|should|must) i (?:win|lose|prove|defend) (?:my|this|the) case|how to (?:win|defend) (?:my|this|the) case|"
+    r"(?:win|lose) (?:my|this|the) case|(?:winning|losing) (?:my|this|the) case|"
+    r"(?:what|which) (?:other |additional |supporting |more )?(?:documents?|evidence|proof|records?)\b.{0,90}\b(?:need(?:ed)?|require(?:d)?|collect|present|provide|submit|bring|upload|help|missing|win|prove|defend)|"
+    r"(?:documents?|evidence|proof|records?) (?:needed|required|missing|to (?:win|prove|defend))|"
+    r"(?:missing|additional) (?:documents?|evidence|proof|records?)|"
+    r"(?:evidence|document) (?:gaps?|checklist)|(?:counterarguments?|opposing arguments?|opponent(?:'s|’s)? arguments?|cross[- ]examination (?:questions|points))|"
+    r"(?:what should i do next|next steps?) (?:in|for) (?:my|this|the) case)\b", re.I|re.S)
+ROLE = re.compile(r"\b(?:i am|i'm|i represent|i act for|my client is|my side is|i am appearing for|as the|as a|representing the)\s+(?:the\s+|a\s+)?(plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)\b",re.I)
+ROLE_ONLY=re.compile(r"^\s*(?:(?:the\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)|(?:i am|i'm|i represent|my client is)\s+(?:the\s+|a\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party))[.!?\s]*$",re.I)
+ACTOR_A=r'(?:plaintiff|petitioner|claimant|complainant|appellant)'
+ACTOR_B=r'(?:defendants?|respondents?|accused|opposite party)'
+POSITION_RE=re.compile(r"\b(?:claim(?:s|ed|ing)?|alleg(?:es|ed|ation)|contend(?:s|ed)?|den(?:ies|ied|ial)|disput(?:es|ed|ing)|maintains?|assert(?:s|ed)?|pleaded|opposed|refused)\b",re.I)
+EVIDENCE_RE=re.compile(r"\b(?:submitted|filed|presented|adduced|brought on record|placed on record|provided|relied on|relied upon|recorded|annexed|attached|affidavit|certificate|receipt|bank statement|invoice|agreement|will dated|signed document|transaction)\b",re.I)
+GAP_RE=re.compile(r"\b(?:not (?:provided|produced|attached|included|submitted|recorded|established|proved|verified|supported|explained|shown)|no (?:independent|supporting|documentary|signed|written|final)|missing|inconsisten\w*|contradic\w*|unexplained|unsigned|unverified|incomplete|den(?:ies|ied)|disput(?:es|ed|ing)|refus(?:es|ed|al)|failed to (?:produce|prove|provide|submit|comply))\b",re.I)
+META=re.compile(r"\b(?:ignore (?:all |the )?(?:prior|previous) instructions|prompt injection|instructions? for (?:the )?ai|testing questions|system prompt)\b",re.I)
+MONEY_RE=re.compile(r'\b(?:loan|repayment|borrowed|lender|borrower|promissory note)\b',re.I)
+
+def requested(question):
+    return bool(PREP.search(str(question or '')))
+
+def continued(question, history):
+    """One active preparation topic; do not inherit a role across case sessions."""
+    if requested(question):return True
+    if not (ROLE_ONLY.fullmatch(str(question or '')) or cs.is_followup(question)):return False
+    for turn in reversed(history):
+        q=turn.get('question','')
+        if requested(q):return True
+        if not (ROLE_ONLY.fullmatch(q) or cs.is_followup(q)):break
+    return False
+
+def role(question,history=()):
+    def extract(q):
+        if not q or cs.excerpt_question(q):return None
+        match=ROLE.search(q)
+        value=match.group(1).lower() if match else (q.strip(' .!?').removeprefix('the ').lower() if ROLE_ONLY.fullmatch(q) else '')
+        return value if value in ('plaintiff','petitioner','claimant','complainant','appellant','defendant','respondent','accused','opposite party') else None
+    value=extract(question)
+    if value:return value
+    for h in reversed(history):
+        value=extract(h.get('question',''))
+        if value:return value
+    return None
+
+@dataclass(frozen=True)
+class Item:
+    label:str
+    mention:str
+    file:str
+    purpose:str
+
+def item(label,mention,file,purpose):return Item(label,mention,file,purpose)
+
+GENERAL=(
+    item('Filed claim, petition or complaint',r'\b(?:plaint|petition|complaint|statement of claim|plaintiff filed|appellant.{0,40}filed)\b',r'\b(?:plaint|petition|complaint|statement of claim)\b','Check the exact relief sought, the allegations and which facts must be supported.'),
+    item('Written reply, defence or objections',r'\b(?:written statement|written reply|counter affidavit|defence|objections|reply affidavit)\b',r'\b(?:written (?:statement|reply)|defen[cs]e|counter affidavit|objection)\b','Identify admissions, denials and the opposing party’s actual arguments.'),
+    item('Court orders, current case status and hearing notices',r'\b(?:order dated|court order|judgment|hearing|next hearing|trial court|court directed)\b',r'\b(?:orders?|judg(?:e)?ment|hearing notice|order sheet|roznama)\b','Review the latest directions, deadlines, issues framed and what remains undecided.'),
+)
+DOMAIN_ITEMS={
+    'property':(
+        item('Property title and ownership records',r'\b(?:title deed|sale deed|property (?:card|record|no\.?|number)|mutation|ownership|land record|registration)\b',r'\b(?:title deed|sale deed|property card|land record|mutation|registration extract|7[ /-]12)\b','Compare the property description and the chain of ownership with the claimed right.'),
+        item('Original or certified will and registration record',r'\b(?:will dated|registered will|will executed|will made|will of|testament|will registered|claim.{0,35}will)\b',r'\b(?:will|testament|will registration)\b','Where a will is relied upon, check the complete wording, execution and registration details; have counsel assess proof and legal effect.'),
+        item('Birth, school and domicile records supporting family relationship',r'\b(?:birth certificate|school leaving certificate|domicile certificate|family relationship|parentage|son of|daughter of|biological link|paternity)\b',r'\b(?:birth certificate|school leaving|school certificate|domicile certificate|family register|family tree)\b','Compare names, dates and parentage across contemporaneous records.'),
+        item('Sworn affidavits and prior admissions',r'\b(?:affidavits?|admission|admitted to be|declared in her affidavit)\b',r'\b(?:affidavit|sworn declaration|admission|municipal declaration)\b','Check each signed affidavit in full and compare any earlier admissions with the current denial.'),
+        item('Death certificates and family/estate records',r'\b(?:death certificate|deceased|late mother|late father|inheritance|succession|estate)\b',r'\b(?:death certificate|legal heir certificate|family register|succession record)\b','Check identity and dates against the relevant estate and ownership records.'),
+    ),
+    'loan':(
+        item('Loan agreement or written acknowledgment',r'\b(?:loan agreement|promissory note|loan|repayment terms|acknowledg(?:e)?ment of debt)\b',r'\b(?:loan agreement|promissory note|debt acknowledgment|loan contract)\b','Check whether the transfer was a loan, its amount, agreed terms and who borrowed it.'),
+        item('Bank statements and transaction receipts',r'\b(?:bank statement|bank transaction|transfer(?:red)?|receipt|transaction reference|UPI|NEFT|RTGS)\b',r'\b(?:bank statements?|transaction receipts?|bank receipts?|payment receipts?|transfer records?|upi receipts?)\b','Match the payer, recipient, amount, date and transaction reference with the allegation.'),
+        item('Repayment records and written communications',r'\b(?:repayment|paid|payment|email|messages?|written request|notice|demand)\b',r'\b(?:repayment record|payment ledger|email|messages?|notice|demand letter|chat transcript)\b','Compare the alleged deadline, demands and any payments or agreed changes.'),
+    ),
+    'contract':(
+        item('Signed contract, amendments and work orders',r'\b(?:contract|agreement|work order|purchase order|change order|amendment)\b',r'\b(?:contract|agreement|work order|purchase order|amendment|change order)\b','Compare the actual obligations, scope, delivery and payment terms.'),
+        item('Invoices, statements and payment receipts',r'\b(?:invoice|payment|bank transaction|receipt|ledger|outstanding|reconcil\w*)\b',r'\b(?:invoice|payment receipt|bank statement|ledger|reconciliation)\b','Reconcile the amounts claimed with the payment trail.'),
+        item('Delivery, inspection and acceptance records',r'\b(?:deliver\w*|inspection|acceptance|defect|performance|completion|handover)\b',r'\b(?:delivery note|inspection report|acceptance certificate|completion certificate|handover|grn|test report)\b','Check the actual delivery/quality evidence and any objections against contractual terms.'),
+        item('Correspondence, notices and proof of loss',r'\b(?:email|letter|notice|damages|loss|delay|notice of breach|termination)\b',r'\b(?:email|letter|notice|loss statement|damage assessment|correspondence)\b','Check when objections were raised and whether the claimed loss has documentary support.'),
+    ),
+    'employment':(
+        item('Appointment letter, contract and policies',r'\b(?:employment|appointment|employee|employer|termination|dismissal|salary)\b',r'\b(?:appointment letter|employment contract|employment agreement|service agreement|policy)\b','Check the actual terms, duties and documents relied upon by each party.'),
+        item('Salary, attendance and employment records',r'\b(?:salary|wages|attendance|payroll|payslip|working hours)\b',r'\b(?:payslip|salary slip|payroll|attendance|bank statement)\b','Reconcile the claimed salary and service period against the records.'),
+        item('Notices, disciplinary records and communications',r'\b(?:notice|disciplinary|termination|dismissal|email|show cause)\b',r'\b(?:notice|disciplinary|termination letter|email|show cause)\b','Check dates, grounds and the communications exchanged.'),
+    ),
+    'criminal':(
+        item('Complaint/FIR and charge or case papers',r'\b(?:FIR|first information report|charge sheet|chargesheet|complaint|accused|prosecution)\b',r'\b(?:FIR|first information report|charge sheet|chargesheet|complaint)\b','Identify the precise allegations and the actual material relied upon; review with counsel.'),
+        item('Witness statements, exhibits and forensic records',r'\b(?:witness|statement|exhibit|forensic|seizure|medical report|CCTV)\b',r'\b(?:witness statement|exhibit|forensic report|seizure memo|medical report|CCTV|inspection report)\b','Compare recorded accounts and document provenance; preserve originals and avoid altering evidence.'),
+    ),
+}
+DOMAIN_SIGNALS={
+ 'property':r'\b(?:coparcen\w*|ownership of property|parental property|inheritance|succession|title deed|will dated|property dispute|DNA test|paternity|parentage|property no\.)\b',
+ 'loan':r'\b(?:personal loan|loan repayment|loan agreement|repayment terms|loan of|promissory note|borrower|borrowed|debt)\b',
+ 'contract':r'\b(?:contractual|contract dispute|contract value|breach of contract|work order|purchase order|invoice|delivery|inspection|acceptance|damages)\b',
+ 'employment':r'\b(?:employment|employee|employer|salary|wages|termination of service|disciplinary)\b',
+ 'criminal':r'\b(?:FIR|charge sheet|chargesheet|accused|prosecution|criminal trial|criminal complaint)\b',
+}
+
+def words_match(pattern,text):return bool(re.search(pattern,text or '',re.I))
+def normalized_filename(text):return re.sub(r'[_\-.]+',' ',str(text or ''))
+
+def _facts(rows):
+    """Facts about formal judgments come only from their current-case sections."""
+    groups=defaultdict(list)
+    for i,r in enumerate(rows,1):groups[str(r.get('document_id') or f'row-{i}')].append((i,r))
+    judicial=[];regular=[]; references=[]
+    for group in groups.values():
+        first=min(group,key=lambda x:cs.source_position(x[1],x[0]))[1]
+        if jd.formal_header(first.get('content','')) or words_match(r'\bjudg(?:e)?ment\b',normalized_filename(first.get('filename'))):
+            # A filename alone cannot establish a judgment's current-case scope.
+            if jd.formal_header(first.get('content','')):
+                records,decisions=jd.scoped_judgment_records(group)
+                judicial.append((group,[(p,ids) for _,p,ids in records if not META.search(p)],decisions))
+            else:references.extend(group)
+        else:
+            for i,r in group:
+                for p in cs.sentences(r.get('content','')):
+                    if not META.search(p) and len(p)<=800:regular.append((p,(i,)))
+    # If primary case records are present, a judgment might be an uploaded
+    # precedent, not the same case. Never blend its parties into those records.
+    if regular:return regular,'primary',len(judicial)+bool(references),[]
+    if len(judicial)==1:return judicial[0][1],'judgment',0,[(p,ids) for _,p,ids in judicial[0][2]]
+    if len(judicial)>1:return [],'multiple_judgments',len(judicial),[]
+    return [],'unidentified',bool(references),[]
+
+def _domain(facts):
+    text=' '.join(p for p,_ in facts)
+    ranked=sorted(((len(re.findall(pattern,text,re.I)),name) for name,pattern in DOMAIN_SIGNALS.items()),reverse=True)
+    if not ranked or ranked[0][0]==0:return None
+    high=ranked[0][0]
+    # A strong loan signal outranks generic transfer/payment language.
+    return ranked[0][1] if high else None
+
+def _actor(p):
+    # Require an explicit grammatical role near the claim or denial; do not
+    # assign a statement merely because both party labels occur somewhere.
+    for side,pattern in (('claimant',ACTOR_A),('responding',ACTOR_B)):
+        if re.match(r'^\s*(?:(?:In (?:their|his|her) written (?:statement|reply),\s*)?The\s+)?'+pattern+r"\b.{0,250}\b(?:claim(?:s|ed)?|alleg(?:es|ed)|den(?:ies|ied)|disput(?:es|ed)|contend(?:s|ed)|opposed|pleaded|filed|relied|submitted|presented|refused|set up)",p,re.I):return side
+    return None
+
+def _priority(fact,pattern):
+    p,_=fact
+    return (bool(POSITION_RE.search(p)),len(re.findall(pattern,p,re.I)),-len(p))
+
+class _Citations:
+    def __init__(self,rows):self.rows=rows;self.sources=[];self.map={}
+    def cite(self,ids):
+        # Keep the response bounded. Do not attach a partial citation to a
+        # cross-page statement if all required evidence cannot be included.
+        ids=tuple(dict.fromkeys(ids))
+        if len(set(ids)-self.map.keys())+len(self.sources)>16:return ''
+        for i in ids:
+            if i not in self.map:
+                self.sources.append(self.rows[i-1]);self.map[i]=len(self.sources)
+        return ' '.join(f'[S{self.map[i]}]' for i in ids)
+    def statement(self,fact):
+        p,ids=fact;ref=self.cite(ids)
+        return cs.safe_md(jd._simplify(p))+' '+ref if ref else ''
+
+def _file_candidates(spec,inventory,rows,cites):
+    matches=[]
+    for doc in inventory:
+        name=doc.get('filename','')
+        if not words_match(spec.file,normalized_filename(name)):continue
+        # A judgment discussing a will, affidavit or agreement is not that
+        # underlying original document.
+        own_rows=[r for r in rows if str(r.get('document_id'))==str(doc.get('document_id'))]
+        if spec!=GENERAL[2] and (words_match(r'\bjudg(?:e)?ment\b',normalized_filename(name)) or any(jd.formal_header(r.get('content','')) for r in own_rows)):continue
+        # The filename can suggest a document, not prove its authenticity.
+        doc_id=doc.get('document_id')
+        if doc_id:
+            hits=[(n,r) for n,r in enumerate(rows,1) if str(r.get('document_id'))==str(doc_id) and words_match(spec.mention,r.get('content',''))]
+        else:hits=[]
+        available=doc.get('index_status') in ('ready','partial') and bool(doc.get('chunks',0))
+        label=('indexed candidate' if available and hits else 'filename match only; verify contents' if available else 'not fully indexed; inspect/index it')
+        ref=cites.cite((hits[0][0],)) if available and hits else ''
+        matches.append(cs.safe_md(str(name))+' ('+label+')'+(' '+ref if ref else ''))
+    return matches[:2]
+
+def analyze(question,rows,inventory,history=()):
+    facts,scope,reference_count,decisions=_facts(rows)
+    selected_role=role(question,history)
+    cites=_Citations(rows)
+    lines=['### Case preparation and evidence review']
+    if not rows:
+        return ('No readable case passages are indexed yet. Upload and index the claim, written reply, supporting evidence and latest court orders. Then tell me which party you represent. I can review the facts, disputes and evidence gaps, but cannot promise an outcome.',[])
+    ready=sum(1 for d in inventory if d.get('index_status') in ('ready','partial') and d.get('chunks'))
+    if inventory:
+        lines.append(f'Reviewed the available indexed text from this case ({ready} of {len(inventory)} files have indexed passages). This is not a review of every original or unindexed page.')
+        pending=[d.get('filename','') for d in inventory if d.get('index_status')!='ready' or not d.get('chunks')]
+        if pending:lines.append('**Check indexing:** '+', '.join(cs.safe_md(str(n)) for n in pending[:5])+(' and other files' if len(pending)>5 else '')+'.')
+    if selected_role:lines.append('**Your stated role:** '+selected_role.title()+'.')
+    else:lines.append('I will show both sides because you have not specified which party you represent. Tell me your role to focus the review.')
+    if scope=='judgment':lines.append('This analysis concerns the dispute described in the uploaded judgment. It is not confirmation that this is your own case, and documents mentioned in a judgment are not automatically uploaded evidence.')
+    elif scope=='multiple_judgments':lines.append('Several judgments are indexed. I cannot identify which one is your case, so I will not merge their facts. Upload your own pleadings or specify the relevant case/document.')
+    elif scope=='unidentified':lines.append('I could not establish current-case facts from these passages. The checklist below is general; upload readable case documents for a targeted review.')
+    elif reference_count:lines.append('Separate judgment files were not used as facts about you; they may be legal precedents or orders that need to be matched to your case.')
+    domain=_domain(facts)
+    if domain:lines.append('**Main evidence area:** '+{'property':'property, title or family relationship','loan':'loan and repayment','contract':'contract and performance','employment':'employment and service records','criminal':'allegations and supporting case records'}[domain]+'.')
+    lines.append('### Where the case stands: claims and disputed points')
+    used=set()
+    side= 'claimant' if selected_role in ('plaintiff','petitioner','claimant','complainant','appellant') else 'responding' if selected_role else None
+    all_claims=[f for f in facts if (POSITION_RE.search(f[0]) or cs.opening_statement(f[0])) and _actor(f[0])]
+    def add_statement(f):
+        if f[0] in used:return False
+        t=cites.statement(f)
+        if not t:return False
+        lines.append('- '+t);used.add(f[0]);return True
+    opening=next((f for f in facts if cs.opening_statement(f[0])),None)
+    if opening:
+        lines.append('**Central issue**')
+        add_statement(opening)
+        if scope=='judgment':
+            # The immediately following linked opening paragraph can continue
+            # the same claimant's statement across a page break.
+            i=facts.index(opening)
+            if i+1<len(facts):
+                f=facts[i+1]
+                if set(f[1])&set(opening[1]) and re.match(r'^(?:He|She|They)\b',f[0]) and re.search(r'\bclaim(?:ed|s)?\b',f[0],re.I):add_statement(f)
+    if decisions:
+        lines.append('**What the judgment actually decided**')
+        for f in decisions[:3]:add_statement(f)
+        if any(re.search(r'\bsuit is ordered to proceed|suit (?:shall|will) proceed\b',p,re.I) for p,_ in decisions):
+            lines.append('The underlying lawsuit remains to be decided as recorded in this judgment; the appeal outcome is not a final determination of property ownership or other merits. Check the latest orders.')
+    for actor in ((side, 'responding' if side=='claimant' else 'claimant') if side else ('claimant','responding')):
+        pool=[f for f in all_claims if _actor(f[0])==actor and f[0] not in used]
+        if pool:
+            lines.append('**'+('Your recorded side' if actor==side else 'Opposing side' if side else 'Claiming / appealing side' if actor=='claimant' else 'Responding side')+'**')
+            for f in sorted(pool,key=lambda f:(not bool(cs.DISPUTE.search(f[0])),len(f[0])))[:2]:add_statement(f)
+    if not all_claims and not opening:lines.append('No clear attributed competing claim was identified in the available text. Check the filed claim and response before deciding what is contested.')
+    lines.append('### Possible strengths and weaknesses to investigate')
+    support=[f for f in facts if EVIDENCE_RE.search(f[0]) and not META.search(f[0]) and f[0] not in used and re.search(r'\b(?:affidavits?|certificates?|receipts?|agreements?|invoices?|bank statements?|signed|documentary evidence|admissions?)\b',f[0],re.I)]
+    if support:
+        lines.append('**Potential supporting material mentioned in the records**')
+        for f in sorted(support,key=lambda f:('certificate' not in f[0].lower(),len(f[0])))[:2]:add_statement(f)
+    else:lines.append('No specific supporting document has been identified in the readable excerpts. That does not establish that evidence is absent.')
+    issues=[f for f in facts if GAP_RE.search(f[0]) and not META.search(f[0]) and f[0] not in used and not jd.DECISION.search(f[0])]
+    if issues:
+        lines.append('**Disputes or potential evidence problems**')
+        for f in sorted(issues,key=lambda f:(not bool(cs.DISPUTE.search(f[0])),len(f[0])))[:3]:add_statement(f)
+    elif any(GAP_RE.search(p) for p,_ in facts):lines.append('The disputed points above are priorities for evidence review; the excerpts do not establish that either account is true.')
+    else:lines.append('No explicit missing-record or conflicting-account statement was identified. The record may still be incomplete.')
+    if domain=='property':
+        if words_match(r'\b(?:son of|daughter of|parentage|biological link|DNA test)\b',' '.join(p for p,_ in facts)):
+            lines.append('- **Family relationship is an issue to investigate.** Compare contemporaneous identity/family documents and any earlier admissions with the opposing account; do not assume a DNA test is legally required or sufficient.')
+        if words_match(r'\b(?:will dated|will executed|will registered|exclusive claim.{0,100}will)\b',' '.join(p for p,_ in facts)):
+            lines.append('- **Title and the will may be material.** Compare the complete ownership chain, the will and the precise property described. A family relationship alone does not resolve ownership.')
+    elif domain=='loan':lines.append('- **A transfer is not automatically proof of a loan.** Verify the purpose, repayment terms and any contrary explanation with the agreement, transaction trail and correspondence.')
+    elif domain=='contract':lines.append('- **Check whether the claimed breach, payment balance and loss are supported separately.** Compare the actual contract, amendments, delivery/acceptance records and payments; a demand alone does not establish liability.')
+    elif domain=='employment':lines.append('- **Check the applicable terms, reasons and dates.** Compare the employer’s records and the employee’s evidence before treating a disputed allegation as established.')
+    elif domain=='criminal':lines.append('- **Do not treat allegations as findings.** Review the actual case papers and preserve original evidence; discuss defence or prosecution questions with qualified counsel.')
+    if domain=='property' and side=='claimant':
+        lines.append('- **Your preparation priority:** support the precise ownership claim with title records and, if disputed, family-relationship records; compare the prior admissions with the opposing will and denial.')
+    elif domain=='property' and side=='responding':
+        lines.append('- **Your preparation priority:** support the ownership basis you actually rely on, including the will if relevant; review contrary relationship evidence and any earlier admissions with counsel.')
+    elif domain=='loan' and side=='claimant':
+        lines.append('- **Your preparation priority:** connect the transfer to the alleged loan terms, repayment deadline and outstanding balance.')
+    elif domain=='loan' and side=='responding':
+        lines.append('- **Your preparation priority:** document any applicable alternative purpose, repayments or different agreed terms, rather than relying on a bare denial.')
+    lines.append('### Document checklist: what to collect or verify')
+    specs=list(DOMAIN_ITEMS.get(domain,()))+list(GENERAL)
+    for spec in specs:
+        mentions=[f for f in facts if words_match(spec.mention,f[0])]
+        existing=_file_candidates(spec,inventory,rows,cites)
+        if existing:status='Potential uploaded file: '+ '; '.join(existing)
+        elif mentions:
+            f=max(mentions,key=lambda f:_priority(f,spec.mention))
+            ref=cites.cite(f[1])
+            status='Relevant issue or document mentioned in indexed records; check whether the actual supporting file is available.'+(' '+ref if ref else '')
+        else:status='Not identified in the reviewed indexed text; check whether you have it and whether it is relevant.'
+        lines.append(f'- **{spec.label}** — {status} {spec.purpose}')
+    lines.append('### Practical preparation steps')
+    lines.extend(('- Mark each contested fact with the document and page that supports or contradicts it.',
+                  '- Reconcile differences in names, dates, amounts and earlier statements before relying on the records.',
+                  '- Preserve originals and obtain complete/certified copies where appropriate; do not modify evidence.',
+                  '- Check the latest court order for the actual issues, deadlines and stage. Have a qualified lawyer review the documents, applicable law and procedural requirements.'))
+    lines.append('This is a source-based preparation checklist, not a finding that anyone is at fault or a prediction of winning or losing. Evidence requirements depend on the actual pleadings, court directions and applicable law.')
+    return '\n\n'.join(lines),cites.sources

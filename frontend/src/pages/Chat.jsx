@@ -29,7 +29,7 @@ export default function Chat() {
     ? [
         "Summarize this case in simple language.",
         "Who are the parties in this case?",
-        "Which documents should I collect?",
+        "Analyze my case: strengths, weaknesses and documents needed.",
         "Generate a case PDF report."
       ]
     : [

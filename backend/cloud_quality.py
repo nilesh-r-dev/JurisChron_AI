@@ -179,7 +179,7 @@ def owned_case_records(c,uid,case_id):
             for r in c.fetchall()]
 
 def coverage(c,uid,case_id):
-    c.execute("""SELECT filename,index_status,count(p.chunk_no)::int AS chunks
+    c.execute("""SELECT d.id::text AS document_id,filename,index_status,count(p.chunk_no)::int AS chunks
         FROM jc_cloud.documents d LEFT JOIN jc_cloud.document_chunks p
           ON p.owner_id=d.owner_id AND p.document_id=d.id
         WHERE d.owner_id=%s AND d.case_id=%s AND NOT d.deletion_pending

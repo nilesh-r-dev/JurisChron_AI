@@ -157,7 +157,8 @@ def digest(question,sources,focus):
     return '\n\n'.join(lines)
 
 
-def _single_digest(question,group,focus):
+def scoped_judgment_records(group):
+    """Separate current-judgment passages from cited cases; retain source indexes."""
     paragraphs=list(_paragraphs(group))
     last_row=max(group,key=lambda v:cs.source_position(v[1],v[0]))[1]
     last_text=last_row.get('content','')
@@ -180,6 +181,11 @@ def _single_digest(question,group,focus):
             # Reserve operative language from the actual end of the judgment.
             if FINAL.search(p) and (current or (end_marker and j>=max(0,len(paragraphs)-4))) and not re.search(r'\b(?:the|a) (?:trial|high|district) court (?:had |has )?(?:allowed|dismissed|disposed)\b',p,re.I):
                 decisions.append((j,p,ids))
+    return records,decisions
+
+
+def _single_digest(question,group,focus):
+    records,decisions=scoped_judgment_records(group)
     if not records:return None
     opening=next((r for r in records if OPEN.search(r[1]) and cs.POSITION.search(r[1])),None)
     if not opening:return None
