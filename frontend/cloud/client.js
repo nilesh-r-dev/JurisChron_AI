@@ -21,6 +21,17 @@ export async function request(path, { session, method = 'GET', json, file, downl
   } catch { throw new Error('Could not connect. Please try again shortly.') }
   if (!r.ok) {
     const errors = {401:'Your session is no longer valid. Sign out and sign in again.',403:'This record is not available to your account.',404:'The requested record was not found.',409:'The workspace limit was reached or the file could not be stored.',413:'The file is too large.',415:'Only PDF, DOCX, TXT, JPG, PNG and WEBP are supported.',422:'Please check your input or file format.',429:'Too many requests. Wait briefly before retrying.'}
+    if (r.status === 409) {
+      let detail
+      try { detail = (await r.json()).detail } catch { /* Use the generic message for unknown responses. */ }
+      const conflicts = new Map([
+        ['Document quota reached', 'Document limit reached. Use an existing document or remove a document you no longer need.'],
+        ['Case quota reached', 'Case limit reached. Select an existing case or contact the workspace owner.'],
+        ['Storage rejected the file or it already exists', 'The file could not be stored. Retry the upload or use the existing document.'],
+        ['Existing stored file does not match the upload', 'An existing stored file does not match this upload. Please retry with the correct file.'],
+      ])
+      throw new Error(conflicts.get(detail) ?? errors[409])
+    }
     throw new Error(errors[r.status] ?? 'Could not complete your request. Please retry.')
   }
   if (download) {

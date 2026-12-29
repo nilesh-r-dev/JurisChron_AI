@@ -107,3 +107,20 @@ test('new password policy accepts eight or more characters, preserves bcrypt byt
  assert.deepEqual(calls,[{password:'Ab3!xyzQ'}])
  assert.match(authError({code:'weak_password'}),/8 characters/)
 })
+
+test('upload conflicts distinguish known quota and storage errors without echoing raw server text',async()=>{
+ const old=globalThis.fetch
+ try{
+  for(const [detail,pattern] of [
+   ['Document quota reached',/Document limit reached/],
+   ['Case quota reached',/Case limit reached/],
+   ['Storage rejected the file or it already exists',/file could not be stored/],
+   ['secret database details',/workspace limit was reached or the file could not be stored/],
+  ]){
+   globalThis.fetch=async()=>Response.json({detail},{status:409})
+   await assert.rejects(request('/api/member/cases',{session:{access_token:'fixture'}}),error=>pattern.test(error.message)&&!error.message.includes('secret database details'))
+  }
+  globalThis.fetch=async()=>new Response('not JSON',{status:409})
+  await assert.rejects(request('/api/member/cases'),/workspace limit was reached/)
+ }finally{globalThis.fetch=old}
+})

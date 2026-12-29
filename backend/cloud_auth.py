@@ -48,14 +48,21 @@ def upstream(path,token,body=None):
     except HTTPError as exc:
         if path.startswith('/rest/v1/rpc/'):
             try:
-                code=json.loads(exc.read(8192)).get('code')
+                payload=json.loads(exc.read(8192))
+                code=payload.get('code')
+                message=payload.get('message')
             except (ValueError,AttributeError):
-                code=None
+                code=message=None
             if code=='42501':
                 raise HTTPException(403,'Requested workspace is unavailable or access is denied') from None
             if code=='22023':
                 raise HTTPException(422,'Invalid input') from None
             if code=='P0001':
+                # Only trust an exact, known quota signal from its expected RPC.
+                if path=='/rest/v1/rpc/jc_reserve_document' and message=='Document quota reached':
+                    raise HTTPException(409,'Document quota reached') from None
+                if path=='/rest/v1/rpc/jc_create_case' and message=='Case quota reached':
+                    raise HTTPException(409,'Case quota reached') from None
                 raise HTTPException(409,'Workspace limit reached') from None
         if exc.code in (401,403):
             raise HTTPException(401,'Verified sign-in required') from None
