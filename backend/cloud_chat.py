@@ -380,7 +380,7 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
         s=session(c,uid,sid)
         history=previous(c,uid,sid)
         focus=case_summary.focus(payload.question,history)
-        preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and preparation.ROLE_ONLY.fullmatch(payload.question))
+        preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and (preparation.ROLE_ONLY.fullmatch(payload.question) or preparation.party.stated_reference(payload.question)))
         preparation_context=bool(s['case_id'] and preparation_request)
         case_context=preparation_context or use_case_context(focus,s['case_id'])
         preparation_rows=preparation_inventory=None

@@ -6,7 +6,7 @@ calls external models nor makes binding findings about parties or evidence.
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from backend import cloud_case_summary as cs, cloud_judgment_digest as jd
+from backend import cloud_case_summary as cs, cloud_judgment_digest as jd, cloud_case_party as party
 
 PREP = re.compile(
     r"\b(?:case preparation|prepare (?:for )?(?:my|this|the) (?:case|hearing|trial)|"
@@ -20,7 +20,7 @@ PREP = re.compile(
     r"(?:documents?|evidence|proof|records?) (?:needed|required|missing|to (?:win|prove|defend))|"
     r"(?:missing|additional) (?:documents?|evidence|proof|records?)|"
     r"(?:evidence|document) (?:gaps?|checklist)|(?:counterarguments?|opposing arguments?|opponent(?:'s|’s)? arguments?|cross[- ]examination (?:questions|points))|"
-    r"(?:what should i do next|next steps?) (?:in|for) (?:my|this|the) case)\b", re.I|re.S)
+    r"(?:what should i do next|next steps?) (?:in|for) (?:my|this|the) case|how (?:can|should|do) i (?:improve|strengthen|prepare) (?:my|this|the) case)\b", re.I|re.S)
 ROLE = re.compile(r"\b(?:i am|i'm|i represent|i act for|my client is|my side is|i am appearing for|as the|as a|representing the)\s+(?:the\s+|a\s+)?(plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)\b",re.I)
 ROLE_ONLY=re.compile(r"^\s*(?:(?:the\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)|(?:i am|i'm|i represent|my client is)\s+(?:the\s+|a\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party))[.!?\s]*$",re.I)
 ACTOR_A=r'(?:plaintiff|petitioner|claimant|complainant|appellant)'
@@ -36,7 +36,7 @@ MONEY_RE=re.compile(r'\b(?:loan|repayment|borrowed|lender|borrower|promissory no
 FOCUSED = re.compile(
     r"\b(?:weakness(?:es)?|weak points?|mistakes?|errors?|risks?|gaps?|"
     r"(?:my|the|this) case (?:is |looks? )?weak|where (?:am i|i am) weak|"
-    r"where (?:did|have) i (?:go wrong|make (?:a )?mistakes?)|what (?:did i do wrong|went wrong))\b",re.I)
+    r"where (?:did|have) i (?:go wrong|make (?:a )?mistakes?)|what (?:did i do wrong|went wrong)|how (?:can|should|do) i (?:improve|strengthen) (?:my|this|the) case)\b",re.I)
 MISTAKE_QUESTION = re.compile(
     r"^\s*(?:please\s+)?(?:what|which) (?:(?:are|were) (?:the |my )?)?(?:possible |potential |legal |my )?"
     r"(?:mistakes?|errors?|weakness(?:es)?|weak points?|risks?|gaps?)"
@@ -58,10 +58,10 @@ def focused(question,history=()):
         return False
     if (FOCUSED.search(q) and requested(q)) or ACTIVE_CHECK.fullmatch(q):
         return True
-    if ROLE_ONLY.fullmatch(q) or cs.is_followup(q):
+    if ROLE_ONLY.fullmatch(q) or cs.is_followup(q) or party.stated_reference(q):
         for turn in reversed(history):
             old=turn.get('question','')
-            if ROLE_ONLY.fullmatch(old) or cs.is_followup(old):continue
+            if (ROLE_ONLY.fullmatch(old) or cs.is_followup(old) or party.stated_reference(old)) and not requested(old):continue
             if ACTIVE_CHECK.fullmatch(old):return True
             return bool(requested(old) and FOCUSED.search(old) and not re.search(r"\bstrengths?\b",old,re.I))
     return False
@@ -69,18 +69,18 @@ def focused(question,history=()):
 def continued(question, history):
     """One active preparation topic; do not inherit a role across case sessions."""
     if requested(question):return True
-    if not (ROLE_ONLY.fullmatch(str(question or '')) or cs.is_followup(question) or ACTIVE_CHECK.fullmatch(str(question or ''))):return False
+    if not (ROLE_ONLY.fullmatch(str(question or '')) or cs.is_followup(question) or ACTIVE_CHECK.fullmatch(str(question or '')) or party.stated_reference(question)):return False
     for turn in reversed(history):
         q=turn.get('question','')
         if requested(q):return True
-        if not (ROLE_ONLY.fullmatch(q) or cs.is_followup(q) or ACTIVE_CHECK.fullmatch(q)):break
+        if not (ROLE_ONLY.fullmatch(q) or cs.is_followup(q) or ACTIVE_CHECK.fullmatch(q) or party.stated_reference(q)):break
     return False
 
 def role(question,history=()):
     def extract(q):
         if not q or cs.excerpt_question(q):return None
         match=ROLE.search(q)
-        value=match.group(1).lower() if match else (q.strip(' .!?').removeprefix('the ').lower() if ROLE_ONLY.fullmatch(q) else '')
+        value=match.group(1).lower() if match else (q.strip(' .!?').lower().removeprefix('the ') if ROLE_ONLY.fullmatch(q) else '')
         return value if value in ('plaintiff','petitioner','claimant','complainant','appellant','defendant','respondent','accused','opposite party') else None
     value=extract(question)
     if value:return value
@@ -88,6 +88,38 @@ def role(question,history=()):
         value=extract(h.get('question',''))
         if value:return value
     return None
+
+def _party_context(question,history):
+    # A later explicit side or name replaces an earlier association in this
+    # conversation. A name is not proof of identity or authority.
+    for q in [question]+[h.get('question','') for h in reversed(history)]:
+        stated=role(q)
+        reference=party.stated_reference(q)
+        if stated or reference:return stated,reference
+    return None,None
+
+def _party_clarification(reference,match,cites,facts=(),scope=None,rows=()):
+    name=cs.safe_md(reference.name)
+    ref=cites.cite(match.refs) if match.refs else ''
+    lines=['### Clarify your connection to the case']
+    if match.state=='deceased':
+        lines.append('You identified '+name+'. The uploaded record describes the person with that name as deceased (using “late” or another death reference). '+ref)
+        lines.append('The record does not establish that you are that person or that you are a current party. Are you representing their estate, referring to a different person with the same name, or examining the case as an example?')
+    elif match.state=='ambiguous':
+        lines.append('I found conflicting party labels for '+name+' in the current case records. '+ref)
+    elif match.state=='mentioned':
+        lines.append('I found '+name+' mentioned in the current case records, but not clearly identified as a plaintiff, defendant or other litigating party. '+ref)
+    else:
+        lines.append('I could not reliably match '+name+' to a named litigating party in the available indexed records. This does not mean the person is not involved.')
+    options=party.caption_parties(facts,scope,rows)
+    if options:
+        labels=[]
+        for person,role_label,ids in options:
+            citation=cites.cite(ids)
+            if citation:labels.append(cs.safe_md(person)+' — '+role_label+' '+citation)
+        if labels:lines.append('**Parties named in the judgment:** '+ '; '.join(labels)+'.')
+    lines.append('Please tell me which party you represent (for example, “I am the plaintiff” or “I represent the defendant”). I can then identify weaknesses, evidence gaps and documents to verify from that side without guessing.')
+    return '\n\n'.join(lines),cites.sources
 
 @dataclass(frozen=True)
 class Item:
@@ -221,9 +253,9 @@ def _file_candidates(spec,inventory,rows,cites):
         matches.append(cs.safe_md(str(name))+' ('+label+')'+(' '+ref if ref else ''))
     return matches[:2]
 
-def _focused_review(question, facts, scope, reference_count, decisions, selected_role, rows, inventory):
+def _focused_review(question, facts, scope, reference_count, decisions, selected_role, rows, inventory, cites=None, identity_note=None):
     """A short, source-linked investigation plan; not a repetition of the digest."""
-    cites=_Citations(rows)
+    cites=cites or _Citations(rows)
     domain=_domain(facts)
     side='claimant' if selected_role in ('plaintiff','petitioner','claimant','complainant','appellant') else 'responding' if selected_role else None
     mistakes=bool(re.search(r"\b(?:mistakes?|errors?|wrong|fix|correct)\b",question,re.I))
@@ -236,6 +268,7 @@ def _focused_review(question, facts, scope, reference_count, decisions, selected
         return ('The uploaded text does not clearly identify the parties and facts of the current case. Upload or index the actual pleadings, replies and supporting evidence before I can identify case-specific weaknesses.',[])
     elif reference_count:
         lines.append('I am using the primary case documents, not the facts of separately uploaded judgments.')
+    if identity_note:lines.append(identity_note)
     if side:lines.append('**Review for:** '+selected_role.title()+'.')
     else:lines.append('I will cover both sides until you tell me which party you represent.')
 
@@ -312,18 +345,28 @@ def _focused_review(question, facts, scope, reference_count, decisions, selected
 
 def analyze(question,rows,inventory,history=()):
     facts,scope,reference_count,decisions=_facts(rows)
-    selected_role=role(question,history)
+    selected_role,reference=_party_context(question,history)
     cites=_Citations(rows)
     lines=['### Case preparation and evidence review']
     if not rows:
         return ('No readable case passages are indexed yet. Upload and index the claim, written reply, supporting evidence and latest court orders. Then tell me which party you represent. I can review the facts, disputes and evidence gaps, but cannot promise an outcome.',[])
+    identity_note=None
+    if reference:
+        match=party.identify(reference,facts,scope,rows)
+        if match.state=='matched' and selected_role and (selected_role in ('plaintiff','petitioner','claimant','complainant','appellant'))!=(match.role in ('plaintiff','petitioner','claimant','complainant','appellant')):
+            match=party.Match('ambiguous',refs=match.refs,statement=match.statement)
+        if match.state!='matched':
+            return _party_clarification(reference,match,cites,facts,scope,rows)
+        selected_role=selected_role or match.role
+        identity_note='**Name reference:** The uploaded case records identify '+cs.safe_md(reference.name)+' as '+match.role+'. '+cites.cite(match.refs)+' I will focus on that recorded side based on your statement, not as verification of identity.'
     if focused(question,history):
-        return _focused_review(question,facts,scope,reference_count,decisions,selected_role,rows,inventory)
+        return _focused_review(question,facts,scope,reference_count,decisions,selected_role,rows,inventory,cites,identity_note)
     ready=sum(1 for d in inventory if d.get('index_status') in ('ready','partial') and d.get('chunks'))
     if inventory:
         lines.append(f'Reviewed the available indexed text from this case ({ready} of {len(inventory)} files have indexed passages). This is not a review of every original or unindexed page.')
         pending=[d.get('filename','') for d in inventory if d.get('index_status')!='ready' or not d.get('chunks')]
         if pending:lines.append('**Check indexing:** '+', '.join(cs.safe_md(str(n)) for n in pending[:5])+(' and other files' if len(pending)>5 else '')+'.')
+    if identity_note:lines.append(identity_note)
     if selected_role:lines.append('**Your stated role:** '+selected_role.title()+'.')
     else:lines.append('I will show both sides because you have not specified which party you represent. Tell me your role to focus the review.')
     if scope=='judgment':lines.append('This analysis concerns the dispute described in the uploaded judgment. It is not confirmation that this is your own case, and documents mentioned in a judgment are not automatically uploaded evidence.')
