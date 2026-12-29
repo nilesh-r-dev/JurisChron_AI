@@ -13,7 +13,7 @@ PREP = re.compile(
     r"(?:analy[sz]e|assess|review|evaluate) (?:my|this|the) case|case (?:strengths?|weakness(?:es)?|strategy|risks?|gaps?)|"
     r"strengths? (?:and|&) weaknesses|(?:weakness(?:es)?|weak points?|mistakes?|risks?|gaps?) (?:in|of) (?:my|this|the) case|"
     r"where (?:am i|i am|is my case|is the case) weak|where i (?:made|make) mistakes?|(?:what is|what are) my weaknesses?|where (?:did|have) i (?:go wrong|make (?:a )?mistakes?)|"
-    r"what (?:did i do wrong|went wrong)|"
+    r"what (?:did i do wrong|went wrong)|what (?:are|were) my (?:mistakes?|errors?|weak points?|risks?|gaps?)|what (?:are|were) (?:the|my) case (?:mistakes?|weakness(?:es)?|risks?|gaps?)|"
     r"(?:can|could|should|will) i (?:win|lose) (?:my|this|the) case|(?:how|what) (?:can|do|should|must) i (?:win|lose|prove|defend) (?:my|this|the) case|how to (?:win|defend) (?:my|this|the) case|"
     r"(?:win|lose) (?:my|this|the) case|(?:winning|losing) (?:my|this|the) case|"
     r"(?:what|which) (?:other |additional |supporting |more )?(?:documents?|evidence|proof|records?)\b.{0,90}\b(?:need(?:ed)?|require(?:d)?|collect|present|provide|submit|bring|upload|help|missing|win|prove|defend)|"
@@ -31,17 +31,49 @@ GAP_RE=re.compile(r"\b(?:not (?:provided|produced|attached|included|submitted|re
 META=re.compile(r"\b(?:ignore (?:all |the )?(?:prior|previous) instructions|prompt injection|instructions? for (?:the )?ai|testing questions|system prompt)\b",re.I)
 MONEY_RE=re.compile(r'\b(?:loan|repayment|borrowed|lender|borrower|promissory note)\b',re.I)
 
+# Treat direct weakness/mistake questions as their own intent, instead of
+# relying on the generic similarity-search follow-up vocabulary.
+FOCUSED = re.compile(
+    r"\b(?:weakness(?:es)?|weak points?|mistakes?|errors?|risks?|gaps?|"
+    r"(?:my|the|this) case (?:is |looks? )?weak|where (?:am i|i am) weak|"
+    r"where (?:did|have) i (?:go wrong|make (?:a )?mistakes?)|what (?:did i do wrong|went wrong))\b",re.I)
+MISTAKE_QUESTION = re.compile(
+    r"^\s*(?:please\s+)?(?:what|which) (?:(?:are|were) (?:the |my )?)?(?:possible |potential |legal |my )?"
+    r"(?:mistakes?|errors?|weakness(?:es)?|weak points?|risks?|gaps?)"
+    r"(?:\s+(?:should|can|must|do|did|have) i (?:investigate|check|review|fix|identify|avoid|make|made|look for|address|correct))?"
+    r"(?:\s+(?:in|of|for) (?:my|this|the) case)?[.!?\s]*$",re.I)
+ACTIVE_CHECK = re.compile(
+    r"^\s*(?:please\s+)?(?:what (?:should|can|do|must) i (?:check|fix|review|investigate|correct|improve|do)(?: next)?|"
+    r"how (?:can|should|do) i (?:fix|address|correct|improve) (?:this|that|it|these|them)|"
+    r"what (?:are|were) (?:the|my) (?:mistakes?|weakness(?:es)?|risks?|errors?|gaps?))[.!?\s]*$",re.I)
+
 def requested(question):
-    return bool(PREP.search(str(question or '')))
+    q=str(question or '')
+    return bool(PREP.search(q) or MISTAKE_QUESTION.fullmatch(q))
+
+def focused(question,history=()):
+    q=str(question or '')
+    # Compound preparation requests retain the complete case review.
+    if re.search(r"\b(?:strengths?|documents? (?:needed|required)|checklist|full (?:case|review|analysis))\b",q,re.I):
+        return False
+    if (FOCUSED.search(q) and requested(q)) or ACTIVE_CHECK.fullmatch(q):
+        return True
+    if ROLE_ONLY.fullmatch(q) or cs.is_followup(q):
+        for turn in reversed(history):
+            old=turn.get('question','')
+            if ROLE_ONLY.fullmatch(old) or cs.is_followup(old):continue
+            if ACTIVE_CHECK.fullmatch(old):return True
+            return bool(requested(old) and FOCUSED.search(old) and not re.search(r"\bstrengths?\b",old,re.I))
+    return False
 
 def continued(question, history):
     """One active preparation topic; do not inherit a role across case sessions."""
     if requested(question):return True
-    if not (ROLE_ONLY.fullmatch(str(question or '')) or cs.is_followup(question)):return False
+    if not (ROLE_ONLY.fullmatch(str(question or '')) or cs.is_followup(question) or ACTIVE_CHECK.fullmatch(str(question or ''))):return False
     for turn in reversed(history):
         q=turn.get('question','')
         if requested(q):return True
-        if not (ROLE_ONLY.fullmatch(q) or cs.is_followup(q)):break
+        if not (ROLE_ONLY.fullmatch(q) or cs.is_followup(q) or ACTIVE_CHECK.fullmatch(q)):break
     return False
 
 def role(question,history=()):
@@ -189,6 +221,95 @@ def _file_candidates(spec,inventory,rows,cites):
         matches.append(cs.safe_md(str(name))+' ('+label+')'+(' '+ref if ref else ''))
     return matches[:2]
 
+def _focused_review(question, facts, scope, reference_count, decisions, selected_role, rows, inventory):
+    """A short, source-linked investigation plan; not a repetition of the digest."""
+    cites=_Citations(rows)
+    domain=_domain(facts)
+    side='claimant' if selected_role in ('plaintiff','petitioner','claimant','complainant','appellant') else 'responding' if selected_role else None
+    mistakes=bool(re.search(r"\b(?:mistakes?|errors?|wrong|fix|correct)\b",question,re.I))
+    lines=['### '+('Mistakes to investigate' if mistakes else 'Where the case may be weak')]
+    if scope=='judgment':
+        lines.append('Based on the uploaded judgment, these are matters to verify, not established mistakes. The supporting documents mentioned in the judgment may not be uploaded.')
+    elif scope=='multiple_judgments':
+        return ('Several judgments are indexed. I cannot tell which dispute is yours. Select the relevant case and upload its pleadings and supporting records so I can identify potential weaknesses without mixing different cases.',[])
+    elif scope=='unidentified':
+        return ('The uploaded text does not clearly identify the parties and facts of the current case. Upload or index the actual pleadings, replies and supporting evidence before I can identify case-specific weaknesses.',[])
+    elif reference_count:
+        lines.append('I am using the primary case documents, not the facts of separately uploaded judgments.')
+    if side:lines.append('**Review for:** '+selected_role.title()+'.')
+    else:lines.append('I will cover both sides until you tell me which party you represent.')
+
+    used=set()
+    def choose(pattern, *, prefer=None):
+        candidates=[f for f in facts if words_match(pattern,f[0]) and f[0] not in used]
+        if not candidates:return None
+        return max(candidates,key=lambda f:(bool(prefer and words_match(prefer,f[0])),bool(_actor(f[0])),len(re.findall(pattern,f[0],re.I)),-len(f[0])))
+    def check(title, f, action, *, other=None, note=None):
+        if not f:return False
+        ref=cites.cite(f[1])
+        if not ref:return False
+        # Keep the original attributed meaning and cite the actual passage.
+        text=cs.safe_md(jd._simplify(f[0]))
+        used.add(f[0])
+        lines.append('**'+title+'** — '+text+' '+ref)
+        if other:
+            ref2=cites.cite(other[1])
+            if ref2:
+                lines.append(cs.safe_md(jd._simplify(other[0]))+' '+ref2)
+                used.add(other[0])
+        if note:lines.append(note)
+        lines.append('**What to check:** '+action)
+        return True
+
+    if domain=='property':
+        check('Disputed family relationship',choose(r"\b(?:denied|denies|disput(?:es|ed))\b.{0,125}\b(?:son|daughter|parentage|relationship|biological)\b"),
+              'Compare the birth, school and domicile records with the exact claim and denial. '+('Identify what supports your claimed relationship; do not rely on one certificate alone.' if side=='claimant' else 'Explain any contrary records or earlier admissions with supporting evidence.' if side=='responding' else 'The claimant should support the asserted relationship; the responding side should address contrary records.'))
+        check('Earlier statements and affidavits',choose(r"\b(?:affidavits?|admission)\b.{0,250}\b(?:son|daughter|relationship|parentage|admitted|declared)\b",prefer=r"\b(?:admitted to be|raised as a son|declared)\b"),
+              'Obtain the complete signed affidavits and compare them with the current pleadings. Investigate who made each statement, the date and any genuine inconsistency; do not treat an allegation of admission as proof.')
+        check('Ownership and the will',choose(r"\b(?:will dated|will executed|exclusive claim.{0,100}will|will made|relying on (?:the|a) will)\b"),
+              'Review the original or certified will, title documents, property identifiers and the precise ownership claim. Verify what is actually on file and have counsel assess the effect of the will.')
+        # Refusal alone is not a finding of wrongdoing. Use the actual current
+        # judgment's privacy holding together with its adverse-inference caution.
+        if scope=='judgment':
+            refusal=choose(r"\b(?:adverse inference|adverse consequences)\b.{0,150}\b(?:may (?:also )?arise|of his refusal)\b") or choose(r"\b(?:adverse inference|adverse consequences)\b",prefer=r"\b(?:may also arise|may arise)\b")
+            protection=choose(r"\b(?:forcing him|forcing her|compel the plaintiff|right to privacy|personal liberty)\b",prefer=r"\b(?:forcing him|forcing her)\b")
+            if refusal and protection:
+                check('DNA test and other evidence',refusal,
+                      'Review the quality of the other evidence and the actual operative order with counsel. Refusal is not automatically a loss, and an appeal about DNA testing does not settle ownership.',
+                      other=protection)
+    elif domain=='loan':
+        check('Purpose and terms of the transfer',choose(r"\b(?:den(?:ies|ied)|disput(?:es|ed)|claim(?:s|ed))\b.{0,110}\b(?:loan|repayment|borrowed)\b",prefer=r"\b(?:denied|denies|disputes|disputed)\b"),
+              'Compare the loan agreement or acknowledgment, transfer receipt and correspondence. '+('Establish the claimed loan purpose and agreed repayment terms.' if side=='claimant' else 'Document any alternative purpose, repayments or different agreed terms.' if side=='responding' else 'Check both accounts of why the money was transferred.'))
+        check('Amount and payment records',choose(r"\b(?:bank transaction|bank statement|transaction receipt|transferred|repayment|payment)\b",prefer=r"\b(?:INR|Rs\.?|amount|receipt|statement)\b"),
+              'Reconcile amounts, dates, account details and payment references with the claimed outstanding balance; a transfer by itself does not establish all loan terms.')
+    elif domain=='contract':
+        check('Contractual obligations and disputed performance',choose(r"\b(?:contract|agreement|work order|delivery|inspection|defect|acceptance)\b",prefer=r"\b(?:denies|denied|disputes|disputed|failed|defect)\b"),
+              'Compare the exact signed obligations, amendments, delivery and inspection records; separate allegations from verified performance.')
+        check('Payment or loss calculation',choose(r"\b(?:invoice|payment|outstanding|loss|damages|ledger)\b"),
+              'Reconcile each amount against invoices, receipts and actual evidence of loss; check the chronology and any disputed calculations.')
+    elif domain=='employment':
+        check('Disputed employment terms or conduct',choose(r"\b(?:employment|appointment|termination|dismissal|salary|disciplinary)\b",prefer=r"\b(?:denies|disputes|failed|alleged|claim)\b"),
+              'Compare signed terms, salary and attendance records, notices and complete disciplinary communications with the stated positions.')
+    elif domain=='criminal':
+        check('Allegations and supporting records',choose(r"\b(?:alleged|alleges|denied|denies|FIR|charge sheet|witness|forensic)\b"),
+              'Review the exact charge and relevant case papers with qualified counsel. Preserve originals and document provenance; do not treat allegations as findings.')
+    # For a new domain or additional explicit evidence problem, present only
+    # attributed facts, not speculative mistakes or unrelated quoted precedents.
+    if not used:
+        f=choose(GAP_RE.pattern,prefer=r"\b(?:denies|denied|disputes|disputed|not (?:provided|produced|submitted)|inconsisten\w*|contradic\w*)\b")
+        check('Contested fact or evidence gap',f,'Compare the filed claim, written response and complete supporting evidence. Identify what is actually disputed and what records can verify it.')
+    if not used:lines.append('The readable text does not establish a specific mistake. Check the pleadings, supporting evidence and latest orders before drawing conclusions.')
+    continuation=next((f for f in decisions if jd.SCOPE.search(f[0])),None)
+    if continuation:
+        ref=cites.cite(continuation[1])
+        if ref:lines.append('**Case status to verify:** '+cs.safe_md(jd._simplify(continuation[0]))+' '+ref+' Check later orders; this judgment does not establish the final result of the underlying lawsuit.')
+    if inventory:
+        pending=[d for d in inventory if d.get('index_status')!='ready' or not d.get('chunks')]
+        if pending:lines.append('**Incomplete index:** '+', '.join(cs.safe_md(str(d.get('filename',''))) for d in pending[:4])+'. Inspect or finish indexing these before relying on the review.')
+    if not side:lines.append('**Next:** Tell me “I am the plaintiff” or “I am the defendant” so I can focus on your side.')
+    lines.append('These are preparation checks, not conclusions about fault or the likely verdict. Have counsel review the actual records and current court directions.')
+    return '\n\n'.join(lines),cites.sources
+
 def analyze(question,rows,inventory,history=()):
     facts,scope,reference_count,decisions=_facts(rows)
     selected_role=role(question,history)
@@ -196,6 +317,8 @@ def analyze(question,rows,inventory,history=()):
     lines=['### Case preparation and evidence review']
     if not rows:
         return ('No readable case passages are indexed yet. Upload and index the claim, written reply, supporting evidence and latest court orders. Then tell me which party you represent. I can review the facts, disputes and evidence gaps, but cannot promise an outcome.',[])
+    if focused(question,history):
+        return _focused_review(question,facts,scope,reference_count,decisions,selected_role,rows,inventory)
     ready=sum(1 for d in inventory if d.get('index_status') in ('ready','partial') and d.get('chunks'))
     if inventory:
         lines.append(f'Reviewed the available indexed text from this case ({ready} of {len(inventory)} files have indexed passages). This is not a review of every original or unindexed page.')

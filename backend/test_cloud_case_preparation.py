@@ -50,6 +50,46 @@ class PreparationTest(unittest.TestCase):
         self.assertIn('Separate judgment files were not used as facts about you',a)
         self.assertNotIn('Example Person',a)
         self.assertTrue(all(r['document_id']!='synthetic' for r in s))
+    def test_mistakes_and_weaknesses_are_focused(self):
+        hist=[{'question':'Where is my case weak?','seq':1}]
+        for question in ('Where is my case weak?','What mistakes should I investigate?','What are the mistakes?','What should I check next?'):
+            self.assertTrue(prep.continued(question,hist),question)
+            a,s=prep.analyze(question,fixture(),[file('synthetic','judgment.pdf',5)],hist)
+            self.assertIn('What to check:',a)
+            self.assertIn('Disputed family relationship',a)
+            self.assertIn('Ownership and the will',a)
+            self.assertIn('not established mistakes',a)
+            self.assertNotIn('Class 1 legal heir',a)
+            self.assertNotIn('Document checklist: what to collect or verify',a)
+            self.assertLess(len(a),3300)
+            self.assertTrue(all(1<=int(n)<=len(s) for n in re.findall(r'\[S(\d+)\]',a)))
+        self.assertFalse(prep.requested('What mistakes should I investigate in my code?'))
+        self.assertFalse(prep.continued('What should I check next?',hist+[{'question':'What is Article 191?','seq':2}]))
+        a,_=prep.analyze('I am the defendant',fixture(),[],hist)
+        self.assertIn('Review for:** Defendant',a)
+        self.assertIn('earlier admissions',a)
+        self.assertNotIn('I will cover both sides',a)
+    def test_mistakes_followup_route_with_private_context(self):
+        app=FastAPI();app.include_router(chat.router)
+        app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        client=TestClient(app)
+        session={'id':UUID(ID),'case_id':UUID(ID),'title':'Case'}
+        history=[{'question':'Where is my case weak?','seq':1,'status':'retrieved','sources':[]}]
+        rows=loan();inventory=[file('claim','petition.pdf'),file('bank','bank_statement.pdf')]
+        q='What mistakes should I investigate?'
+        a,s=prep.analyze(q,rows,inventory,history)
+        first=Cursor([session,history,{'ok':1},rows,inventory])
+        saved={'id':UUID(ID),'seq':2,'question':q,'answer':a,'status':'retrieved','sources':s}
+        reservation=Cursor([session,[],{'n':1,'latest':1},None,{'n':0},saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), patch.object(chat.qwen,'generate') as generate, patch.object(chat,'retrieve') as retrieve:
+            result=client.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':q,'use_ollama':True,'allow_private_ai':True})
+        self.assertEqual(result.status_code,201,result.text)
+        generate.assert_not_called()
+        retrieve.assert_not_called()
+        params=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+        self.assertIn('Mistakes to investigate',str(params))
+        self.assertIn('Purpose and terms of the transfer',str(params))
+        self.assertTrue(result.json()['sources'])
     def test_empty_case(self):
         a,s=prep.analyze('what documents do i need?',[],[])
         self.assertIn('No readable case passages',a)
