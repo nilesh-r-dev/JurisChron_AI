@@ -110,6 +110,21 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(opener.return_value.open.call_count,2)
 
     @patch.object(qwen,'build_opener')
+    def test_truncated_response_retries_once_with_bounded_budget(self,opener):
+        first=MagicMock()
+        first.__enter__.return_value.read.return_value=b'{"choices":[{"message":{"content":"unfinished"},"finish_reason":"length"}]}'
+        second=MagicMock()
+        second.__enter__.return_value.read.return_value=b'{"choices":[{"message":{"content":"Complete"},"finish_reason":"stop"}]}'
+        opener.return_value.open.side_effect=[first,second]
+        with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):
+            self.assertEqual(qwen.generate('Explain in detail',[],[],False),'Complete')
+        requests=[json.loads(c.args[0].data) for c in opener.return_value.open.call_args_list]
+        self.assertEqual(len(requests),2)
+        self.assertGreater(requests[1]['max_completion_tokens'],requests[0]['max_completion_tokens'])
+        self.assertLessEqual(requests[1]['max_completion_tokens'],3200)
+        self.assertIn('Keep the answer complete',requests[1]['messages'][0]['content'])
+
+    @patch.object(qwen,'build_opener')
     def test_rate_limit_sanitized_no_retry(self,opener):
         opener.return_value.open.side_effect=HTTPError(qwen.ENDPOINT,429,'private provider payload',None,None)
         with patch.dict(os.environ,{'GROQ_API_KEY':'gsk_fixture','JC_AI_PROVIDER':'groq'},clear=True):

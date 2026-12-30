@@ -19,7 +19,7 @@ PREP = re.compile(
     r"(?:what|which) (?:other |additional |supporting |more )?(?:documents?|evidence|proof|records?)\b.{0,90}\b(?:need(?:ed)?|require(?:d)?|collect|present|provide|submit|bring|upload|help|missing|win|prove|defend)|"
     r"(?:documents?|evidence|proof|records?) (?:needed|required|missing|to (?:win|prove|defend))|"
     r"(?:missing|additional) (?:documents?|evidence|proof|records?)|"
-    r"(?:evidence|document) (?:gaps?|checklist)|(?:counterarguments?|opposing arguments?|opponent(?:'s|’s)? arguments?|cross[- ]examination (?:questions|points))|"
+    r"(?:evidence|document) (?:gaps?|checklist)|questions (?:to ask|should i ask (?:the )?(?:opponent|supplier|buyer|witness|engineer)|for (?:the )?(?:opponent|supplier|buyer|witness|engineer))|(?:counterarguments?|opposing arguments?|opponent(?:'s|’s)? arguments?|cross[- ]examination (?:questions|points))|"
     r"(?:what should i do next|next steps?) (?:in|for) (?:my|this|the) case|how (?:can|should|do) i (?:improve|strengthen|prepare) (?:my|this|the) case)\b", re.I|re.S)
 ROLE = re.compile(r"\b(?:i am|i'm|i represent|i act for|my client is|my side is|i am appearing for|as the|as a|representing the)\s+(?:the\s+|a\s+)?(plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)\b",re.I)
 ROLE_ONLY=re.compile(r"^\s*(?:(?:the\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party)|(?:i am|i'm|i represent|my client is)\s+(?:the\s+|a\s+)?(?:plaintiff|petitioner|claimant|complainant|appellant|defendant|respondent|accused|opposite party))[.!?\s]*$",re.I)

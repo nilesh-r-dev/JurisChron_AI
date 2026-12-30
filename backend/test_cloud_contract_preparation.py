@@ -40,6 +40,25 @@ class ContractPreparationTest(unittest.TestCase):
         a,_=prep.analyze('Which documents should I collect?',self.rows,self.inventory,hist)
         self.assertIn('Your stated role:** Plaintiff',a)
         self.assertIn('Required from your side:** The plaintiff shall file',a)
+    def test_advanced_modes_priorities_and_grounded_support(self):
+        a,s=prep.analyze(self.q,self.rows,self.inventory)
+        self.assertIn('High priority',a)
+        self.assertIn('Evidence that may help your side',a)
+        self.assertIn('not a prediction of winning or losing',a)
+        history=[{'question':self.q}]
+        for q,heading in [
+            ('Which documents should I collect?','Required evidence and document checklist'),
+            ('What questions should I ask the witness?','Questions to review with your lawyer'),
+            ('What are the opposing arguments?','Opposing arguments and evidence-based responses'),
+            ('Explain in simple language','Case preparation in simple language')]:
+            self.assertTrue(prep.continued(q,history),q)
+            answer,sources=prep.analyze(q,self.rows,self.inventory,history)
+            self.assertIn(heading,answer)
+            self.assertNotEqual(a,answer)
+            self.assertTrue(all(1<=int(n)<=len(sources) for n in re.findall(r'\[S(\d+)\]',answer)))
+            self.assertTrue(sources)
+            if 'documents' in q:self.assertLess(len(answer),len(a))
+            if 'simple' in q:self.assertLess(len(answer),len(a))
     def test_partial_or_unrelated_company_does_not_assign_side(self):
         for q in ('Example Horizon this is an me. Which documents are required?','Different Horizon Foods Private Limited this is an me. Which documents are required?'):
             a,_=prep.analyze(q,self.rows,self.inventory)

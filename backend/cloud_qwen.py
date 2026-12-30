@@ -119,6 +119,9 @@ def make_messages(question, sources, history, case_context, allow_private):
         "For statutory questions: state the rule in plain language, then the elements/conditions, exceptions and consequences only where the source actually supports them. "
         "For judgment questions: distinguish the parties' arguments, the court's reasoning and its actual holding; do not invent missing outcomes. "
         "For comparisons use a compact table only if it improves clarity. For multipart questions answer each part in its own section. "
+        "For a substantive legal research request, distinguish the issue, applicable rule, necessary elements, exceptions, and practical evidence or procedure only when supported by the sources. Explain why a condition matters, not merely what the provision says. "
+        "When asked about personal facts that were not provided, ask a focused question rather than inventing them. Separate hypothetical examples from factual conclusions. "
+        "For longer answers use a short direct takeaway and meaningful headings. A request for a document checklist should give concrete document types and their purpose, not a prediction of success. "
         "Never mistake a repeal provision for the substantive rule. When evidence is cut off or conflicting, identify the missing or competing material instead of completing it from memory. "
         "Prefer concise, concrete illustrative examples labelled hypothetical. Preserve qualifications, definitions, dates, units and numeric thresholds exactly. "
         "Before finalizing, check that every requested topic is addressed and each citation actually supports the preceding statement. "
@@ -201,6 +204,12 @@ def generate(question, sources, history, case_context, allow_private=False):
     except HostedError as exc:
         # A single retry for transient transport/5xx failures, not credentials,
         # quota, invalid requests or model access errors.
+        if exc.kind=='truncated_response':
+            # Do not publish an unfinished answer; retry once with a bounded
+            # token budget and explicit brevity instruction.
+            brief=[dict(m) for m in messages]
+            brief[0]['content']+=' Keep the answer complete and focused; avoid repeating points or long quotations.'
+            return _completion(brief,max_tokens=min(3200,max_tokens+800))
         if exc.kind not in ('provider_unavailable', 'connection_failed', 'connection_timeout'):
             raise
         time.sleep(0.5)
