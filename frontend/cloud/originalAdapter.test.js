@@ -148,3 +148,34 @@ test('case report modes use same authenticated endpoint and brief is default',as
    assert.ok(calls.every(x=>x[1].download===true))
  }finally{globalThis.document=previous;globalThis.setTimeout=prevTimer}
 })
+
+test('an interrupted chat submission reuses the exact same request identifier once',async()=>{
+ const {ApiRequestError}=await import('./client.js')
+ const id='00000000-0000-4000-8000-000000000a01'
+ const requestId='00000000-0000-4000-8000-000000000a02'
+ const calls=[]
+ const api=originalAdapter(async(path,opts)=>{
+   calls.push([path,opts]);if(calls.length===1)throw new ApiRequestError('gateway',504,true)
+   return {id:requestId,question:'hello',answer:'',status:'running',sources:[]}
+ })
+ const t=await api('/chat/memory','POST',{session_id:id,question:'hello',use_ollama:true,request_id:requestId})
+ assert.equal(t.id,requestId);assert.equal(t.status,'running');assert.equal(calls.length,2)
+ assert.deepEqual(calls[0],calls[1]);assert.equal(calls[0][1].json.request_id,requestId)
+})
+test('chat adapter does not replay a quota or unauthenticated mutation',async()=>{
+ const {ApiRequestError}=await import('./client.js')
+ const id='00000000-0000-4000-8000-000000000a01'
+ let calls=0
+ const api=originalAdapter(async()=>{calls++;throw new ApiRequestError('limit',429,false)})
+ await assert.rejects(api('/chat/memory','POST',{session_id:id,question:'hello',request_id:id}),/limit/)
+ assert.equal(calls,1)
+})
+
+test('chat does not restart an exhausted readiness wait when the request was never sent',async()=>{
+ const {ApiRequestError}=await import('./client.js')
+ const id='00000000-0000-4000-8000-000000000a01'
+ let calls=0
+ const api=originalAdapter(async()=>{calls++;throw new ApiRequestError('not ready',503,true,true)})
+ await assert.rejects(api('/chat/memory','POST',{session_id:id,question:'hello',request_id:id}),/not ready/)
+ assert.equal(calls,1)
+})

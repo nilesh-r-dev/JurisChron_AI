@@ -124,3 +124,37 @@ test('upload conflicts distinguish known quota and storage errors without echoin
   await assert.rejects(request('/api/member/cases'),/workspace limit was reached/)
  }finally{globalThis.fetch=old}
 })
+
+test('readiness shares one cold-start retry across concurrent requests and does not keep polling',async()=>{
+ const {createBackendReadiness,ApiRequestError}=await import('./client.js')
+ let calls=0,clock=0,delays=0
+ const state=createBackendReadiness(async()=>{
+   calls++;if(calls===1)throw new ApiRequestError('starting',503,true);return {configured:true}
+ },{now:()=>clock,pause:async()=>{delays++},ttl:45})
+ await Promise.all([state.ensure(),state.ensure(),state.ensure()])
+ assert.equal(calls,2);assert.equal(delays,1)
+ await state.ensure();assert.equal(calls,2)
+ clock=46;await state.ensure();assert.equal(calls,3)
+ state.invalidate();await state.ensure();assert.equal(calls,4)
+})
+test('bounded readiness refuses to send requests after persistent failure or invalid config',async()=>{
+ const {createBackendReadiness,ApiRequestError}=await import('./client.js')
+ let calls=0
+ const unavailable=createBackendReadiness(async()=>{calls++;throw new ApiRequestError('cold',504,true)},{pause:async()=>{},attempts:3})
+ await assert.rejects(unavailable.ensure(),/has not been sent/);assert.equal(calls,3)
+ const invalid=createBackendReadiness(async()=>{calls++;throw new Error('Invalid config')},{pause:async()=>{},attempts:3})
+ await assert.rejects(invalid.ensure(),/has not been sent/);assert.equal(calls,4)
+})
+test('gateway failures are retryable; chat limits and authentication are not; no raw error is exposed',async()=>{
+ const old=globalThis.fetch
+ try{
+  for(const status of [500,502,503,504]){
+    globalThis.fetch=async()=>new Response('secret diagnostics',{status})
+    await assert.rejects(request('/api/member/chat/sessions'),e=>e.retryable&&e.status===status&&!e.message.includes('secret'))
+  }
+  globalThis.fetch=async()=>Response.json({detail:'A response is already being generated'},{status:409})
+  await assert.rejects(request('/api/member/chat/sessions'),e=>!e.retryable&&/previous answer/.test(e.message))
+  globalThis.fetch=async()=>Response.json({detail:'Daily chat limit reached'},{status:429})
+  await assert.rejects(request('/api/member/chat/sessions'),e=>!e.retryable&&/Daily question limit/.test(e.message))
+ }finally{globalThis.fetch=old}
+})

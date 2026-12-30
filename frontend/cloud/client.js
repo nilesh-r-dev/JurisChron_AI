@@ -7,7 +7,13 @@ export function idPath(value) {
   if (typeof value !== 'string' || !UUID.test(value)) throw new Error('Invalid record identifier.')
   return encodeURIComponent(value)
 }
-export async function request(path, { session, method = 'GET', json, file, download = false } = {}) {
+const transientStatus = status => [408,500,502,503,504].includes(status)
+export class ApiRequestError extends Error {
+  constructor(message, status = 0, retryable = false, notSent = false) {
+    super(message); this.status = status; this.retryable = retryable; this.notSent = notSent
+  }
+}
+export async function request(path, { session, method = 'GET', json, file, download = false, timeout = 115000 } = {}) {
   // No caller-provided origin and no credentials in URLs.
   if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('Invalid API path.')
   const headers = new Headers({ Accept: download ? 'application/octet-stream' : 'application/json' })
@@ -16,38 +22,90 @@ export async function request(path, { session, method = 'GET', json, file, downl
   if (file) headers.set('Content-Type', 'application/octet-stream')
   let r
   try {
-    r = await fetch(path, { method, headers, body: file ?? (json === undefined ? undefined : JSON.stringify(json)), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(115000) })
-  } catch { throw new Error('Could not connect. Please try again shortly.') }
+    r = await fetch(path, { method, headers, body: file ?? (json === undefined ? undefined : JSON.stringify(json)), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(timeout) })
+  } catch { throw new ApiRequestError('The connection was interrupted. Please try again shortly.',0,true) }
   if (!r.ok) {
     const errors = {401:'Your session is no longer valid. Sign out and sign in again.',403:'This record is not available to your account.',404:'The requested record was not found.',409:'The workspace limit was reached or the file could not be stored.',413:'The file is too large.',415:'Only PDF, DOCX, TXT, JPG, PNG and WEBP are supported.',422:'Please check your input or file format.',429:'Too many requests. Wait briefly before retrying.'}
     if (r.status === 409) {
       let detail
       try { detail = (await r.json()).detail } catch { /* Use the generic message for unknown responses. */ }
       const conflicts = new Map([
+        ['Conversation turn limit reached', 'This conversation is full. Start a new conversation.'],
+        ['Conversation limit reached', 'Conversation limit reached. Remove an unused conversation or select an existing one.'],
+        ['A response is already being generated', 'A previous answer is still being prepared. Reopen that conversation and wait for it to finish.'],
+        ['Conversation changed; refresh and try again', 'This conversation changed. Reopen it to see the latest answer.'],
+        ['Request identifier already used', 'This question no longer matches the saved request. Please send it as a new question.'],
         ['Document quota reached', 'Document limit reached. Use an existing document or remove a document you no longer need.'],
         ['Case quota reached', 'Case limit reached. Select an existing case or contact the workspace owner.'],
         ['Storage rejected the file or it already exists', 'The file could not be stored. Retry the upload or use the existing document.'],
         ['Existing stored file does not match the upload', 'An existing stored file does not match this upload. Please retry with the correct file.'],
       ])
-      throw new Error(conflicts.get(detail) ?? errors[409])
+      throw new ApiRequestError(conflicts.get(detail) ?? errors[409],409)
     }
-    throw new Error(errors[r.status] ?? 'Could not complete your request. Please retry.')
+    if (r.status === 429) {
+      let detail
+      try { detail = (await r.json()).detail } catch {}
+      if(detail === 'Daily chat limit reached') throw new ApiRequestError('Daily question limit reached. Please try again later.',429)
+    }
+    throw new ApiRequestError(transientStatus(r.status) ? 'The service is temporarily unavailable. Please try again shortly.' : (errors[r.status] ?? 'Could not complete your request. Please retry.'),r.status,transientStatus(r.status))
   }
   if (download) {
     if (!r.headers.get('content-type')?.startsWith('application/octet-stream')) throw new Error('Unexpected download response.')
     return r.blob()
   }
-  if (!r.headers.get('content-type')?.includes('application/json')) throw new Error('Unexpected server response.')
-  return r.json()
+  if (!r.headers.get('content-type')?.includes('application/json')) throw new ApiRequestError('The service returned an unexpected response. Please try again shortly.',r.status,true)
+  try { return await r.json() } catch { throw new ApiRequestError('The service returned an incomplete response. Please try again shortly.',r.status,true) }
 }
 function validateAuthConfig(config) {
   if (config?.configured !== true || config.provider !== 'supabase' || config.url !== PROJECT || !/^sb_publishable_[A-Za-z0-9_-]{10,250}$/.test(config.publishable_key)) throw new Error('Sign-in is temporarily unavailable. Please try again.')
   return config
 }
+// A single shared, bounded readiness check per browser. It is triggered only
+// by a visit or a real workspace request, never by a keep-alive timer.
+export function createBackendReadiness(probe, {now=Date.now, pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)), attempts=4, ttl=45000, delay=2000}={}) {
+  let lastReady=null, flight=null, waiting=null
+  function check() {
+    if (!flight) {
+      flight=Promise.resolve().then(probe).then(value=>{lastReady=now();return value},error=>{lastReady=null;throw error}).finally(()=>{flight=null})
+    }
+    return flight
+  }
+  function ensure() {
+    if(lastReady!==null && now()-lastReady<ttl) return Promise.resolve()
+    if(!waiting) waiting=(async()=>{
+      for(let i=0;i<attempts;i++){
+        try{await check();return}
+        catch(error){
+          if(!error.retryable || i===attempts-1)throw new ApiRequestError('The service is not ready yet. Your request has not been sent. Please try again shortly.',error.status??0,true,true)
+          await pause(delay)
+        }
+      }
+    })().finally(()=>{waiting=null})
+    return waiting
+  }
+  return {check,ensure,invalidate:()=>{lastReady=null}}
+}
+const readiness=createBackendReadiness(()=>request('/api/auth/config',{timeout:20000}).then(validateAuthConfig))
+export const ensureBackendReady=()=>readiness.ensure()
+export async function workspaceRequest(client,uid,path,opts={}) {
+  await ensureBackendReady()
+  // Refresh the bearer after waiting, not before. Never send old-account data.
+  const send=async()=>request(path,{...opts,session:await currentSession(client,uid)})
+  try { return await send() }
+  catch(error){
+    if(!error.retryable)throw error
+    readiness.invalidate()
+    // Only safe reads can be repeated here. The chat adapter handles
+    // idempotent turn submission; uploads and edits are never replayed.
+    if((opts.method??'GET')!=='GET')throw error
+    await ensureBackendReady()
+    return send()
+  }
+}
 export async function resolveAuthConfig() {
   // A normal visit wakes the API concurrently. Never wait for Render before
   // showing sign-in when the public browser configuration is still valid.
-  const backend = request('/api/auth/config').then(validateAuthConfig)
+  const backend = readiness.check()
   const direct = (async () => {
     const config = validateAuthConfig(publicAuthConfig)
     const response = await fetch(PROJECT + '/auth/v1/settings', {

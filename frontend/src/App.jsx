@@ -64,6 +64,7 @@ export default function App() {
   const { theme, dark, setTheme, toggleTheme } = useTheme();
 
   const lock = useRef(false);
+  const interruptedTurn = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -154,6 +155,7 @@ export default function App() {
   }
 
   function newChat(id = "") {
+    interruptedTurn.current = null;
     setVoiceContextRevision(v => v + 1);
 
     setActive(null);
@@ -201,13 +203,20 @@ export default function App() {
   const waiting = cloud && messages.some(m=>["queued","running"].includes(m.response?.status));
   useEffect(()=>{
     if(!waiting||!active?.session_id)return;
-    let stopped=false,timer;
+    let stopped=false,timer,failures=0,notice="";
     const tick=async()=>{
-      try{const d=await api("/chat/sessions/"+encodeURIComponent(active.session_id));if(!stopped)setMessages(d.messages||[])}
-      catch(e){if(!stopped)setError(e.message)}
-      if(!stopped)timer=setTimeout(tick,5000);
+      try{
+        const d=await api("/chat/sessions/"+encodeURIComponent(active.session_id));
+        if(!stopped){setMessages(d.messages||[]);if(notice)setError(old=>old===notice?"":old);failures=0;notice=""}
+      }
+      catch(e){
+        if(stopped)return;
+        if([401,403,404].includes(e.status)){setError(e.message);return}
+        if(++failures>=2){notice="Your answer is saved or still being prepared. Reconnecting…";setError(notice)}
+      }
+      if(!stopped)timer=setTimeout(tick,failures?8000:4000);
     };
-    timer=setTimeout(tick,5000);
+    timer=setTimeout(tick,1500);
     return()=>{stopped=true;clearTimeout(timer)};
   },[waiting,active?.session_id,api]);
   function send(text, askAI = false) {
@@ -242,18 +251,27 @@ export default function App() {
       rememberChat(session.session_id);
       }
 
+      // Keep the same ID when manually retrying an interrupted submission
+      // in the same conversation. The backend never inserts a second turn.
+      let requestId;
+      if(cloud){
+        const previous=interruptedTurn.current;
+        requestId=previous?.sessionId===session.session_id&&previous?.question===q&&previous?.askAI===useOllama?previous.id:crypto.randomUUID();
+        interruptedTurn.current={sessionId:session.session_id,question:q,askAI:useOllama,id:requestId};
+      }
       const answer = await api(
         "/chat/memory",
         "POST",
         {
           session_id: session.session_id,
           question: q,
-          ...(cloud?{use_ollama:useOllama,...(useOllama&&aiProvider==="groq"&&privateAiAllowed&&privateAiConsent?{allow_private_ai:true}:{})}:{})
+          ...(cloud?{request_id:requestId,use_ollama:useOllama,...(useOllama&&aiProvider==="groq"&&privateAiAllowed&&privateAiConsent?{allow_private_ai:true}:{})}:{})
         }
       );
 
+      interruptedTurn.current=null;
       setMessages(old => [
-        ...old,
+        ...old.filter(m=>!answer.id || m.response?.id!==answer.id),
         {
           question: q,
           answer: answer.answer,
@@ -263,7 +281,14 @@ export default function App() {
 
       setQuestion("");
 
-      await refresh();
+      // A secondary history/health refresh must not block a completed answer
+      // or replace it with an unrelated error.
+      api("/chat/sessions?limit=200").then(history=>{
+        const list=history.sessions||[];
+        setSessions(list);
+        setTotalChats(history.total??list.length);
+        setActive(old=>old?list.find(s=>s.session_id===old.session_id)||old:null);
+      }).catch(()=>{});
     });
   }
 
