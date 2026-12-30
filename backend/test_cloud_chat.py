@@ -105,6 +105,61 @@ class ChatTest(unittest.TestCase):
         self.assertIn('WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s',query)
         self.assertEqual(args[3:7],(A,UUID(ID),ID,insertion[5]))
 
+    def test_request_id_reserves_turn_and_replies_before_hosted_completion(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'New conversation'}
+        rid=UUID('f2000000-0000-4000-8000-000000000099')
+        saved={'id':rid,'seq':1,'question':'Hello','answer':'','status':'running:fixture','sources':[]}
+        completed={**saved,'status':'draft','answer':'Hello from model'}
+        first=Cursor([session,None,[],None,None])
+        reservation=Cursor([session,[],None,{'n':0,'latest':0},None,{'n':0},{'n':0},saved])
+        finish=Cursor([completed])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation),fake_db(finish)]), \
+                patch.object(chat.qwen,'generate',return_value='Hello from model') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Hello','use_ollama':True,'request_id':str(rid)})
+            self.assertEqual(result.status_code,201)
+            self.assertEqual(result.json()['status'],'running')
+            self.assertEqual(result.json()['id'],str(rid))
+            self.assertEqual(result.json()['answer'],'')
+            generate.assert_called_once_with('Hello',[],[],False,False)
+            insertion=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)
+            self.assertEqual(insertion[-1],rid)
+            self.assertIn('WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s',finish.calls[0][0])
+
+    def test_request_replay_is_owner_scoped_returns_same_turn_and_never_generates_again(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'Existing'}
+        rid=UUID('f2000000-0000-4000-8000-000000000099')
+        saved={'id':rid,'session_id':UUID(ID),'seq':1,'question':'Hello','answer':'Saved answer','status':'draft','sources':[]}
+        cur=Cursor([session,saved])
+        with patch.object(chat,'db',return_value=fake_db(cur)),patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Hello','use_ollama':True,'request_id':str(rid)})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()['answer'],'Saved answer')
+        self.assertEqual(result.json()['id'],str(rid))
+        generate.assert_not_called()
+        self.assertIn('WHERE owner_id=%s AND id=%s',cur.calls[1][0])
+        self.assertEqual(cur.calls[1][1],(A,rid))
+        with patch.object(chat,'db',return_value=fake_db(Cursor([session,saved]))):
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Different','request_id':str(rid)})
+        self.assertEqual(result.status_code,409)
+
+    def test_concurrent_retry_checks_request_again_under_lock(self):
+        self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
+        session={'id':UUID(ID),'case_id':None,'title':'Existing'}
+        rid=UUID('f2000000-0000-4000-8000-000000000099')
+        saved={'id':rid,'session_id':UUID(ID),'seq':1,'question':'Hello','answer':'','status':'running:fixture','sources':[]}
+        first=Cursor([session,None,[],None,None])
+        reservation=Cursor([session,[],saved])
+        with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), \
+                patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]),patch.object(chat.qwen,'generate') as generate:
+            result=self.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'Hello','use_ollama':True,'request_id':str(rid)})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()['status'],'running')
+        generate.assert_not_called()
+        self.assertFalse(any('INSERT INTO jc_cloud.turns' in q for q,_ in reservation.calls))
+
     def test_legal_question_without_sources_uses_hosted_model(self):
         self.app.dependency_overrides[verified_identity]=lambda:('fixture',A,'fixture@example.invalid')
         session={'id':UUID(ID),'case_id':None,'title':'New conversation'}

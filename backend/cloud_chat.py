@@ -3,12 +3,13 @@ Private tables remain inaccessible to client roles. No migration or grants neede
 """
 import hmac
 import json
+import logging
 import os
 import re
 import time
 from contextlib import contextmanager
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from psycopg.rows import dict_row
 from backend.cloud_auth import verified_identity, clean_response
@@ -24,6 +25,7 @@ from backend import cloud_case_preparation as preparation
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
+LOG=logging.getLogger("uvicorn.error")
 QUEUE_LOCK=536198242
 # One worker per cloud pilot. A monotonic heartbeat is not a database credential.
 _last_worker=0.0
@@ -37,6 +39,7 @@ class ChatInput(Input):
     question:str=Field(min_length=1,max_length=2000)
     use_ollama:StrictBool=False  # Legacy wire name: explicitly request a generated answer.
     allow_private_ai:StrictBool=False
+    request_id:UUID|None=None
 class SharedSearchInput(Input):
     question:str=Field(min_length=2,max_length=500)
     mode:str=Field(default="all",pattern="^(all|law|judgment)$")
@@ -67,7 +70,10 @@ def db(identity=None):
                     if not c.fetchone():raise HTTPException(401,"Verified active session required")
                 yield c
     except HTTPException:raise
-    except Exception:raise HTTPException(503,"Private chat service unavailable; retry shortly") from None
+    except Exception as exc:
+        # Do not log queries, private case contents, tokens or exception text.
+        LOG.warning("Chat transaction failed: %s (SQLSTATE %s)",type(exc).__name__,getattr(exc,'sqlstate',None) or '-')
+        raise HTTPException(503,"Private chat service unavailable; retry shortly") from None
 
 def lock(c):
     c.execute("SELECT pg_advisory_xact_lock(%s)",(QUEUE_LOCK,))
@@ -373,11 +379,23 @@ def hosted_checked_answer(answer,sources,question,legal_general):
             text+='\n\n**Legal status:** '+note
     return status,text,sources
 
+def existing_request(c,uid,sid,payload):
+    if payload.request_id is None:return None
+    c.execute("SELECT id,session_id,seq,question,answer,status,sources,created_at FROM jc_cloud.turns WHERE owner_id=%s AND id=%s",(uid,payload.request_id))
+    row=c.fetchone()
+    if row:
+        if str(row['session_id'])!=str(sid) or row['question']!=payload.question:
+            raise HTTPException(409,'Request identifier already used')
+        return serialize({k:v for k,v in row.items() if k!='session_id'})
+    return None
+
 @router.post('/chat/sessions/{sid}/turns')
-def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
+def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Depends(verified_identity)):
     token,uid,_=identity
     with db(identity) as c:
         s=session(c,uid,sid)
+        existing=existing_request(c,uid,sid,payload)
+        if existing:return clean_response(existing,200)
         history=previous(c,uid,sid)
         focus=case_summary.focus(payload.question,history)
         preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and (preparation.ROLE_ONLY.fullmatch(payload.question) or preparation.party.stated_reference(payload.question)))
@@ -448,6 +466,8 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
     hosted_lease=None
     with db(identity) as c:
         lock(c); s=session(c,uid,sid,True); expire(c,uid)
+        existing=existing_request(c,uid,sid,payload)
+        if existing:return clean_response(existing,200)
         c.execute("SELECT count(*) AS n,coalesce(max(seq),0) AS latest FROM jc_cloud.turns WHERE owner_id=%s AND session_id=%s",(uid,sid))
         count=c.fetchone()
         if count['n']>=100:raise HTTPException(409,'Conversation turn limit reached')
@@ -489,39 +509,58 @@ def ask(sid:UUID,payload:ChatInput,identity=Depends(verified_identity)):
                     answer='No matching source was found. Start a general conversation to ask this question, or use case document search.'
                 else:
                     answer='AI generation is temporarily unavailable. Please try again shortly.' if payload.use_ollama else 'No relevant source was found. Use Ask AI for a generated response or open Legal Research for public sources.'
-        c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources) 
-        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,seq,question,answer,status,sources,created_at""",
-        (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources)))
+        c.execute("""INSERT INTO jc_cloud.turns(owner_id,session_id,seq,question,answer,status,sources,id)
+        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb,%s) RETURNING id,seq,question,answer,status,sources,created_at""",
+        (uid,sid,count['latest']+1,payload.question,answer,status,json.dumps(sources),payload.request_id or uuid4()))
         turn=serialize(c.fetchone())
         c.execute("UPDATE jc_cloud.sessions SET updated_at=now(),title=CASE WHEN title='New conversation' THEN %s ELSE title END WHERE owner_id=%s AND id=%s",
                   (payload.question[:120],uid,sid))
-    # No DB lock or connection spans the external request. Reserve an owned,
-    # non-claimable running turn first, then complete the exact lease.
+    # Reserve first, then return the saved turn before the hosted model runs.
+    # Older clients without a request ID keep the original synchronous response.
     if hosted_lease:
-        final_sources=sources
-        try:
-            model_question=query if not s['case_id'] and case_summary.is_followup(payload.question) else payload.question
-            text=qwen.generate(model_question,sources,[],False,False)
-            status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
-        except qwen.HostedError as exc:
-            status,answer=checked_answer('',sources,retrieval_query,True)
-            if not sources:
-                if exc.kind=='rate_limited':
-                    answer='AI usage limit reached. Please try again later.'
-                elif exc.kind in ('invalid_key','invalid_key_format','access_denied','model_unavailable','request_rejected'):
-                    answer='AI service configuration needs attention. Please try again after it is restored.'
-                elif exc.kind in ('connection_timeout','connection_failed','tls_failed','provider_unavailable'):
-                    answer='AI service could not connect. Please try again shortly.'
-        with db(identity) as c:
-            c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s,sources=%s::jsonb "
-                "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "
-                "AND NOT ("+MAX_AGE_SQL+") "
-                "RETURNING id,seq,question,answer,status,sources,created_at",
-                (status,answer,json.dumps(final_sources),uid,sid,turn['id'],hosted_lease))
-            row=c.fetchone()
-            if not row:raise HTTPException(409,'Conversation changed; refresh and try again')
-            turn=serialize(row)
+        model_question=query if not s['case_id'] and case_summary.is_followup(payload.question) else payload.question
+        args=(identity,uid,sid,turn,hosted_lease,model_question,sources,retrieval_query,legal_general)
+        if payload.request_id:
+            background_tasks.add_task(complete_hosted_background,*args)
+        else:
+            turn=complete_hosted(*args)
     return clean_response(turn,201)
+
+def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,retrieval_query,legal_general):
+    final_sources=sources
+    try:
+        text=qwen.generate(model_question,sources,[],False,False)
+        status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
+    except qwen.HostedError as exc:
+        status,answer=checked_answer('',sources,retrieval_query,True)
+        if not sources:
+            if exc.kind=='rate_limited':
+                answer='AI usage limit reached. Please try again later.'
+            elif exc.kind in ('invalid_key','invalid_key_format','access_denied','model_unavailable','request_rejected'):
+                answer='AI service configuration needs attention. Please try again after it is restored.'
+            elif exc.kind in ('connection_timeout','connection_failed','tls_failed','provider_unavailable'):
+                answer='AI service could not connect. Please try again shortly.'
+    except Exception as exc:
+        LOG.warning('Hosted answer generation failed: %s',type(exc).__name__)
+        status,answer=checked_answer('',sources,retrieval_query,True)
+    with db(identity) as c:
+        c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s,sources=%s::jsonb "
+            "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "
+            "AND NOT ("+MAX_AGE_SQL+") "
+            "RETURNING id,seq,question,answer,status,sources,created_at",
+            (status,answer,json.dumps(final_sources),uid,sid,turn['id'],hosted_lease))
+        row=c.fetchone()
+        if not row:raise HTTPException(409,'Conversation changed; refresh and try again')
+        turn=serialize(row)
+    return turn
+
+def complete_hosted_background(*args):
+    try:
+        complete_hosted(*args)
+    except Exception as exc:
+        # A deleted conversation or interrupted database transaction should not
+        # crash the response task. Pending turns expire to an honest fallback.
+        LOG.warning('Hosted answer finalization interrupted: %s',type(exc).__name__)
 
 @router.post('/chat/turns/{tid}/feedback')
 def feedback(tid:UUID,payload:FeedbackInput,identity=Depends(verified_identity)):
