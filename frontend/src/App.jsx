@@ -1,3 +1,4 @@
+import { t, useLanguage } from "./i18n/language.jsx";
 import { useTheme } from "./hooks/useTheme";
 import { ChatProvider } from "./context/ChatContext";
 import {
@@ -31,6 +32,7 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Settings = lazy(() => import("./pages/Settings"));
 
 export default function App() {
+  useLanguage();
   const api=useWorkspaceApi(), member=useMemberWorkspace();
   const account=useWorkspaceAccount(), cloud=!!account?.cloud;
   const storageKey=cloud?"jurischron.cloud.active."+account.id:"jurischron.active.session";
@@ -334,7 +336,7 @@ export default function App() {
     if (!active || busy) return;
 
     const title = window.prompt(
-      "New conversation title",
+      t("New conversation title"),
       active.title || ""
     );
 
@@ -360,7 +362,7 @@ export default function App() {
     if (!active || busy) return;
 
     if (!window.confirm(
-      "Delete this conversation? Case documents are stored separately."
+      t("Delete this conversation? Case documents are stored separately.")
     )) return;
 
     run(async () => {
@@ -377,7 +379,7 @@ export default function App() {
     });
   }
 
-  const pageTitle = ({
+  const routeTitle = ({
   "/cases": "Case Library",
   "/dashboard": "Dashboard",
   "/documents": "Documents",
@@ -386,7 +388,8 @@ export default function App() {
   "/analytics": "Analytics",
   "/settings": "Settings",
   "/learning-studio": "Learning Studio"
-})[location.pathname] || active?.title || "New conversation";
+})[location.pathname];
+  const pageTitle=routeTitle?t(routeTitle):active?.title&&active.title!=="New conversation"?active.title:t("New conversation");
 
   const ui = {
     cloud,learningOwner:account?.learningOwner,workerOnline,waiting,aiProvider,privateAiAllowed,privateAiConsent,changePrivateAiConsent,
@@ -429,10 +432,10 @@ export default function App() {
     <ChatProvider value={ui}>
 <MainLayout ui={ui}>
 
-      <Suspense fallback={<p className="page">Loading workspace...</p>}>
+      <Suspense fallback={<p className="page">{t("Loading workspace...")}</p>}>
 
         <Routes>
-        <Route path="/learning-studio" element={cloud && account?.learningOwner===true?<LearningStudio cloudApi={api}/>:cloud && account?.learningOwner===null?<section className="page"><p role="status">Checking access…</p></section>:member?<section className="page"><h1>Learning Studio</h1><p>Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.</p></section>:<LearningStudio/>} />
+        <Route path="/learning-studio" element={cloud && account?.learningOwner===true?<LearningStudio cloudApi={api}/>:cloud && account?.learningOwner===null?<section className="page"><p role="status">{t("Checking access…")}</p></section>:member?<section className="page"><h1>{t("Learning Studio")}</h1><p>{t("Learning Studio is reserved for the owner. Your private chats and documents remain available in your own workspace.")}</p></section>:<LearningStudio/>} />
 
           <Route
             path="/"

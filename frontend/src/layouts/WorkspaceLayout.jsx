@@ -1,3 +1,4 @@
+import { t, useLanguage } from "../i18n/language.jsx";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_LAYOUT, LAYOUT_KEY, LAYOUT_LIMITS, clamp, effectiveLayout, normalizeLayout } from "./layoutPreferences";
 import "./WorkspaceLayout.css";
@@ -12,6 +13,7 @@ function viewport() {
 }
 
 export function WorkspaceLayout({ children }) {
+  useLanguage();
   const [preferences, setPreferences] = useState(loadLayout);
   const [size, setSize] = useState(viewport);
   useEffect(() => {
@@ -40,6 +42,7 @@ export function useWorkspaceLayout() {
 // A pointer-captured, keyboard-accessible splitter. Start from the rendered
 // dimension rather than a stored preference when the window is smaller.
 export function ResizeHandle({ label, orientation = "vertical", className = "", value, min, max, onChange, getStartValue, scale = 1, onReset, controls }) {
+  useLanguage();
   const drag = useRef(null);
   const coordinate = event => orientation === "vertical" ? event.clientX : event.clientY;
   function finish(event) {
@@ -51,15 +54,15 @@ export function ResizeHandle({ label, orientation = "vertical", className = "", 
   return <div
     className={"jc-resize-handle " + className}
     role="separator"
-    aria-label={label}
+    aria-label={t(label)}
     aria-controls={controls}
     aria-orientation={orientation}
     aria-valuemin={min}
     aria-valuemax={max}
     aria-valuenow={clamp(value, min, max)}
-    aria-valuetext={clamp(value, min, max) + " pixels"}
+    aria-valuetext={clamp(value, min, max) + " " + t("pixels")}
     tabIndex={0}
-    title={label + " (drag or use arrow keys; double-click to reset)"}
+    title={t(label) + " " + t("(drag or use arrow keys; double-click to reset)")}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0 || drag.current) return;
       event.preventDefault();
@@ -106,26 +109,25 @@ const fields = [
   ["messageFont", "Chat text size", "px"],
 ];
 export function LayoutSettings() {
+  useLanguage();
   const {preferences, effective, change, reset} = useWorkspaceLayout();
   return <div className="dashboard-panel jc-settings-panel">
     <div className="jc-layout-settings-heading">
-      <h2>Workspace layout</h2>
-      <button type="button" className="outline" onClick={reset}>Reset layout</button>
+      <h2>{t("Workspace layout")}</h2>
+      <button type="button" className="outline" onClick={reset}>{t("Reset layout")}</button>
     </div>
     <div className="jc-layout-settings-fields">
       {fields.map(([key, label, unit]) => {
         const [min,max] = LAYOUT_LIMITS[key];
         const value = preferences[key] ?? effective.navHeight;
         return <label key={key} className="jc-layout-setting">
-          <span>{label}<output>{value} {unit}</output></span>
+          <span>{t(label)}<output>{value} {unit}</output></span>
           <input type="range" min={min} max={max} step={1} value={value} onChange={e => change(key, Number(e.target.value))}/>
         </label>;
       })}
       <label className="jc-layout-setting jc-layout-check">
-        <input type="checkbox" checked={preferences.sidebarHidden} onChange={e => change("sidebarHidden", e.target.checked)}/>
-        Hide sidebar on desktop
-      </label>
+        <input type="checkbox" checked={preferences.sidebarHidden} onChange={e => change("sidebarHidden", e.target.checked)}/>{t("Hide sidebar on desktop")}</label>
     </div>
-    <small>Drag the panel edges or adjust these controls. Sizes are saved in this browser.</small>
+    <small>{t("Drag the panel edges or adjust these controls. Sizes are saved in this browser.")}</small>
   </div>;
 }

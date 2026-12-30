@@ -1,3 +1,4 @@
+import { t, useLanguage } from "../i18n/language.jsx";
 import {visibleSourceReference} from "../services/sourcePresentation.js";
 import { BookOpen } from "lucide-react";
 
@@ -19,6 +20,7 @@ export default function SourceCitation({
   sources = [],
   source = null
 }) {
+  useLanguage();
   const items = (source ? [source] : sources)
     .filter(Boolean);
 
@@ -34,8 +36,7 @@ export default function SourceCitation({
     <details className="sources">
 
       <summary>
-        <BookOpen size={16} />
-        Sources ({unique.length})
+        <BookOpen size={16} />{t("Sources (")}{unique.length})
       </summary>
 
       {unique.map((item, index) => (
@@ -49,7 +50,7 @@ export default function SourceCitation({
             {item.filename ||
               item.act ||
               item.title ||
-              "Source"}
+              t("Source")}
           </strong>
 
           {visibleSourceReference(item) && <small>{visibleSourceReference(item)}</small>}
@@ -61,9 +62,7 @@ export default function SourceCitation({
               href={safeUrl(item.source_url)}
               target="_blank"
               rel="noreferrer"
-            >
-              Open original source
-            </a>
+            >{t("Open original source")}</a>
           )}
 
         </div>

@@ -1,3 +1,4 @@
+import { t, useLanguage } from "../i18n/language.jsx";
 import { useEffect, useState } from "react";
 import {
   MessageSquare,
@@ -10,6 +11,7 @@ import {
 import { useWorkspaceApi, useMemberWorkspace } from "../hooks/useWorkspaceApi";
 
 export default function Dashboard({ ui }) {
+  useLanguage();
   const api=useWorkspaceApi(), member=useMemberWorkspace();
 
   const [libraries, setLibraries] = useState({});
@@ -58,8 +60,8 @@ export default function Dashboard({ ui }) {
       <div className="page-heading">
 
         <div>
-          <h1>Your legal workspace</h1>
-          <p>Live statistics from your private workspace.</p>
+          <h1>{t("Your legal workspace")}</h1>
+          <p>{t("Live statistics from your private workspace.")}</p>
         </div>
 
         <button
@@ -67,9 +69,7 @@ export default function Dashboard({ ui }) {
           disabled={loading}
           onClick={load}
         >
-          <RefreshCw size={16} />
-          Refresh statistics
-        </button>
+          <RefreshCw size={16} />{t("Refresh statistics")}</button>
 
       </div>
 
@@ -78,9 +78,9 @@ export default function Dashboard({ ui }) {
         {stats.map(([Icon, label, value]) => (
           <div className="stat-card" key={label}>
             <Icon size={22} />
-            <small>{label}</small>
+            <small>{t(label)}</small>
             <strong>
-              {value ?? (loading ? "..." : "Unavailable")}
+              {value ?? (loading ? "..." : t("Unavailable"))}
             </strong>
           </div>
         ))}

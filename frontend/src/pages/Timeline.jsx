@@ -1,7 +1,9 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import { useEffect, useState } from "react";
 import { useWorkspaceApi, useMemberWorkspace } from "../hooks/useWorkspaceApi";
 
 export default function Timeline({ ui }) {
+  useLanguage();
   const api=useWorkspaceApi(), member=useMemberWorkspace();
 
   const [id, setId] = useState(ui.caseId || "");
@@ -70,21 +72,21 @@ export default function Timeline({ ui }) {
   return (
     <section className="page">
 
-      <h1>Case Timeline</h1>
+      <h1>{t("Case Timeline")}</h1>
 
       <p>
-        {member?"Key dates and events from your case documents, arranged chronologically.":"Chronological events extracted from uploaded documents."}
+        {member?t("Key dates and events from your case documents, arranged chronologically."):t("Chronological events extracted from uploaded documents.")}
       </p>
 
       <div className="research-controls">
 
         <select
-          aria-label="Select case"
+          aria-label={t("Select case")}
           value={id}
           onChange={event => setId(event.target.value)}
         >
 
-          <option value="">Select a case</option>
+          <option value="">{t("Select a case")}</option>
 
           {ui.cases.map(item => (
 
@@ -92,7 +94,7 @@ export default function Timeline({ ui }) {
               key={item.case_id}
               value={item.case_id}
             >
-              {item.case_number || "Unnumbered case"} -
+              {item.case_number || t("Unnumbered case")} -
               {" "}{item.case_id.slice(0, 8)}
             </option>
 
@@ -101,7 +103,7 @@ export default function Timeline({ ui }) {
         </select>
 
         <input
-          placeholder="Filter timeline..."
+          placeholder={t("Filter timeline...")}
           value={query}
           onChange={event => setQuery(event.target.value)}
         />
@@ -112,20 +114,18 @@ export default function Timeline({ ui }) {
             className="outline"
             disabled={ui.busy}
             onClick={() => ui.newChat(id)}
-          >
-            Open case chat
-          </button>
+          >{t("Open case chat")}</button>
 
         )}
 
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error">{uiMessage(error)}</p>}
 
-      {loading && <p className="loading">Loading timeline...</p>}
+      {loading && <p className="loading">{t("Loading timeline...")}</p>}
 
       {id && !loading && !error && (
-        <p>{visible.length} of {events.length} {member ? "case dates" : "recorded events"}</p>
+        <p>{visible.length}{" "+t("of")+" "}{events.length} {member ? t("case dates") : t("recorded events")}</p>
       )}
 
       <div className="timeline-list">
@@ -135,16 +135,16 @@ export default function Timeline({ ui }) {
           <article className="timeline-entry" key={member ? event.date : index}>
 
             <time>
-              {event.date || event.date_iso || "Undated"}
+              {event.date || event.date_iso || t("Undated")}
             </time>
 
-            <h3>{event.event || "Event not specified"}</h3>
+            <h3>{event.event || t("Event not specified")}</h3>
 
             {event.description && <p style={{lineHeight: 1.65, margin: "8px 0 12px"}}>{event.description}</p>}
 
             <small>
 
-              {event.source_document || "Source not specified"}
+              {event.source_document || t("Source not specified")}
 
               {event.source_reference
                 ? " | " + event.source_reference
@@ -154,7 +154,7 @@ export default function Timeline({ ui }) {
 
             {Array.isArray(event.sources) && event.sources.length > 0 ? (
                 <details>
-                  <summary>View sources ({event.sources.length})</summary>
+                  <summary>{t("View sources (")}{event.sources.length})</summary>
                   {event.sources.map((source, i) => <div key={i} style={{marginTop: 12}}><small>{source.source_document} · {source.source_reference}</small><p style={{whiteSpace: "pre-wrap"}}>{source.source_text}</p></div>)}
                 </details>
               ) : event.source_text &&
@@ -162,7 +162,7 @@ export default function Timeline({ ui }) {
 
                 <details>
 
-                  <summary>Source passage</summary>
+                  <summary>{t("Source passage")}</summary>
 
                   <p>{event.source_text}</p>
 

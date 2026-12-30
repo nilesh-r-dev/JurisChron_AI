@@ -1,0 +1,41 @@
+.jc-interface-language {
+  display:inline-flex; align-items:center; flex:0 0 auto; gap:5px;
+  min-width:0; border:1px solid var(--line, #626d7b); border-radius:9px;
+  padding:3px 7px; color:inherit; font-size:13px; line-height:1.5;
+  white-space:nowrap;
+}
+.jc-interface-language select {
+  min-width:0; width:auto; max-width:108px; padding:5px 2px;
+  background:transparent; color:inherit; border:0; font:inherit; cursor:pointer;
+  outline-offset:3px;
+}
+.jc-interface-language option { color:var(--text, #eef2f7); background:var(--paper, #17202e); }
+.jc-royal-auth .jc-interface-language, .jc-entrance .jc-interface-language { color:#e9d5a8; border-color:#c4a36765; }
+.jc-royal-auth .jc-interface-language option, .jc-entrance .jc-interface-language option { color:#f6eee1; background:#172435; }
+.jc-auth-language-row { display:flex; justify-content:flex-end; margin:0 0 15px; }
+.jc-language-list { display:grid; gap:8px; padding:0; margin:12px 0; border:0; min-width:0; }
+.jc-language-option { display:flex; align-items:center; gap:12px; padding:12px; border:1px solid var(--line, #626d7b); border-radius:9px; cursor:pointer; }
+.jc-language-option:has(input:checked) { border-color:var(--accent, #d7b87b); background:color-mix(in srgb,var(--accent, #d7b87b) 9%,transparent); }
+.jc-language-option input { width:18px; height:18px; flex:0 0 18px; accent-color:var(--accent, #c4a367); }
+html[lang="mr"],html[lang="hi"] { --jc-indic-font:"Nirmala UI","Noto Sans Devanagari","Mangal","Kohinoor Devanagari",system-ui,sans-serif; }
+html[lang="mr"] body,html[lang="hi"] body { font-family:var(--jc-indic-font); }
+html[lang="mr"] :is(.jc-entrance h1,.jc-entrance h2,.jc-royal-auth h1,.jc-royal-auth h2,.jc-welcome-hero h1),
+html[lang="hi"] :is(.jc-entrance h1,.jc-entrance h2,.jc-royal-auth h1,.jc-royal-auth h2,.jc-welcome-hero h1) {
+  font-family:var(--jc-indic-font); line-height:1.28; letter-spacing:0;
+}
+html[lang="mr"] :is(.sidebar nav a,.header-title h2,.new-chat,.composer-actions button,.jc-entrance-actions button),
+html[lang="hi"] :is(.sidebar nav a,.header-title h2,.new-chat,.composer-actions button,.jc-entrance-actions button) {
+  letter-spacing:0; line-height:1.45;
+}
+.jc-interface-language:focus-within { outline:2px solid var(--accent,#d7b87b); outline-offset:2px; }
+@media(max-width:570px) {
+  .jc-entrance-header-inner { flex-wrap:wrap; }
+  .jc-entrance-actions { flex-wrap:wrap; justify-content:flex-end; }
+  .jc-interface-language { padding:2px 4px; gap:3px; }
+  .jc-interface-language select { max-width:80px; font-size:12px; }
+}
+@media(max-width:480px) {
+  .header { flex-wrap:wrap; }
+  .header-title { flex:1; min-width:0; }
+  .header-actions { flex:1 1 100%; justify-content:flex-end; flex-wrap:wrap; }
+}

@@ -1,3 +1,4 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import { useState } from "react";
 import Markdown from "../components/WorkspaceMarkdown";
 import remarkGfm from "remark-gfm";
@@ -22,6 +23,7 @@ function safeLink(value) {
 }
 
 export default function LegalResearch({ui}) {
+  useLanguage();
   const api=useWorkspaceApi(), member=useMemberWorkspace();
 
   const [caseId,setCaseId]=useState(ui?.caseId||"");
@@ -73,21 +75,19 @@ export default function LegalResearch({ui}) {
   return (
     <section className="page">
 
-      <h1>Legal Research</h1>
+      <h1>{t("Legal Research")}</h1>
 
       <p>
-        {ui?.cloud?"Search Indian statutes, court judgments and your case documents. ":"Research Indian statutes and judgments from the local library."}
-        Verify amendments, dates and applicability.
-      </p>
+        {ui?.cloud?t("Search Indian statutes, court judgments and your case documents."):t("Research Indian statutes and judgments from the local library.")}{" "+t("Verify amendments, dates and applicability.")}</p>
 
       <form className="research-card" onSubmit={search}>
 
         <div className="research-controls">
 
-          {ui?.cloud?<><select aria-label="Research type" disabled={busy} value={mode} onChange={e=>{setMode(e.target.value);setResult(null)}}>
-            <option value="law">Statutory sources</option><option value="judgments">Judgments</option><option value="all">All public sources</option><option value="case">My case documents</option>
-          </select>{mode==="case"&&<select aria-label="Select case" disabled={busy} value={caseId} onChange={e=>{setCaseId(e.target.value);setResult(null)}}><option value="">Select a case</option>{ui.cases.map(c=><option key={c.case_id} value={c.case_id}>{c.case_number}</option>)}</select>}</>:<select
-            aria-label="Research type"
+          {ui?.cloud?<><select aria-label={t("Research type")} disabled={busy} value={mode} onChange={e=>{setMode(e.target.value);setResult(null)}}>
+            <option value="law">{t("Statutory sources")}</option><option value="judgments">{t("Judgments")}</option><option value="all">{t("All public sources")}</option><option value="case">{t("My case documents")}</option>
+          </select>{mode==="case"&&<select aria-label={t("Select case")} disabled={busy} value={caseId} onChange={e=>{setCaseId(e.target.value);setResult(null)}}><option value="">{t("Select a case")}</option>{ui.cases.map(c=><option key={c.case_id} value={c.case_id}>{c.case_number}</option>)}</select>}</>:<select
+            aria-label={t("Research type")}
             value={mode}
             disabled={busy}
             onChange={event => {
@@ -96,20 +96,20 @@ export default function LegalResearch({ui}) {
             }}
           >
 
-            <option value="law">{member?"Search uploaded sources":"Statutory sources"}</option>
+            <option value="law">{member?t("Search uploaded sources"):t("Statutory sources")}</option>
 
-            <option value="explain">AI legal explanation</option>
+            <option value="explain">{t("AI legal explanation")}</option>
 
-            <option value="judgments">{member?"Search case documents":"Similar judgments"}</option>
+            <option value="judgments">{member?t("Search case documents"):t("Similar judgments")}</option>
 
           </select>}
 
         </div>
 
         <textarea
-          aria-label="Research question"
+          aria-label={t("Research question")}
           maxLength={ui?.cloud?500:undefined}
-          placeholder="Example: Constitution Article 21"
+          placeholder={t("Example: Constitution Article 21")}
           value={question}
           disabled={busy}
           onChange={event => setQuestion(event.target.value)}
@@ -119,18 +119,18 @@ export default function LegalResearch({ui}) {
           className="primary"
           disabled={busy || !question.trim() || (ui?.cloud&&mode==="case"&&!caseId)}
         >
-          {busy ? "Researching..." : "Research"}
+          {busy ? t("Researching...") : t("Research")}
         </button>
 
       </form>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error">{uiMessage(error)}</p>}
 
       {result && (
 
         <div className="dashboard-panel">
 
-          {(!ui?.cloud || result.status !== "retrieved") && <small>Status: {result.status || "Response received"}</small>}
+          {(!ui?.cloud || result.status !== "retrieved") && <small>{t("Status:")+" "}{t(result.status || "Response received")}</small>}
 
           {result.answer && (
             <div className="markdown">
@@ -147,7 +147,7 @@ export default function LegalResearch({ui}) {
 
               <details>
 
-                <summary>Original research answer</summary>
+                <summary>{t("Original research answer")}</summary>
 
                 <div className="markdown">
 
@@ -162,7 +162,7 @@ export default function LegalResearch({ui}) {
           )}
 
           {Array.isArray(result.results) && !result.results.length && (
-            <p>No matching judgments found in the local collection.</p>
+            <p>{t("No matching judgments found in the local collection.")}</p>
           )}
 
           {(result.results || []).map((judgment, index) => (
@@ -172,7 +172,7 @@ export default function LegalResearch({ui}) {
               key={judgment.judgment_id || index}
             >
 
-              <h3>{judgment.title || "Judgment"}</h3>
+              <h3>{judgment.title || t("Judgment")}</h3>
 
               {safeLink(judgment.source_url) && (
 
@@ -180,9 +180,7 @@ export default function LegalResearch({ui}) {
                   href={safeLink(judgment.source_url)}
                   target="_blank"
                   rel="noreferrer"
-                >
-                  Original judgment
-                </a>
+                >{t("Original judgment")}</a>
 
               )}
 
@@ -190,7 +188,7 @@ export default function LegalResearch({ui}) {
 
                 <div key={position}>
 
-                  <p>PDF page {match.pdf_page}</p>
+                  <p>{t("PDF page")+" "}{match.pdf_page}</p>
 
                   <blockquote>{match.excerpt}</blockquote>
 
@@ -200,9 +198,7 @@ export default function LegalResearch({ui}) {
                       href={safeLink(match.source_url)}
                       target="_blank"
                       rel="noreferrer"
-                    >
-                      Source page
-                    </a>
+                    >{t("Source page")}</a>
 
                   )}
 

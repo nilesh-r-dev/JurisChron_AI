@@ -1,3 +1,4 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import {useEffect,useRef,useState} from "react";
 import {ThumbsUp,ThumbsDown,X} from "lucide-react";
 import {useWorkspaceApi,useMemberWorkspace} from "../hooks/useWorkspaceApi";
@@ -6,6 +7,7 @@ import "./HybridFeedback.css";
 
 const REASONS=["Incorrect information","Did not answer my question","Missing or wrong sources","Too much or too little detail","Language or wording problem","Other"];
 export default function HybridFeedback({message}){
+  useLanguage();
   const member=useMemberWorkspace(),api=useWorkspaceApi(),ui=useChat();
   const data=message.response||message, sessionId=ui.active?.session_id||ui.active?.id;
   const index=ui.messages.indexOf(message),turnId=data.member_turn_id;
@@ -46,17 +48,18 @@ export default function HybridFeedback({message}){
   }
   return <div className="jc-hybrid-feedback">
     <div className="jc-feedback-actions">
-      <button className="icon" type="button" aria-label="Helpful answer" title="Helpful answer" aria-pressed={rating==="up"} disabled={busy} onClick={()=>save("up")}><ThumbsUp size={17}/></button>
-      <button className="icon" type="button" aria-label="Unhelpful answer" title="Tell us how to improve" aria-pressed={rating==="down"} disabled={busy} onClick={()=>{setOpen(true);setNotice("");setError("");}}><ThumbsDown size={17}/></button>
-      {notice&&<small role="status">{notice}</small>}
+      <button className="icon" type="button" aria-label={t("Helpful answer")} title={t("Helpful answer")} aria-pressed={rating==="up"} disabled={busy} onClick={()=>save("up")}><ThumbsUp size={17}/></button>
+      <button className="icon" type="button" aria-label={t("Unhelpful answer")} title={t("Tell us how to improve")} aria-pressed={rating==="down"} disabled={busy} onClick={()=>{setOpen(true);setNotice("");setError("");}}><ThumbsDown size={17}/></button>
+      {notice&&<small role="status">{uiMessage(notice)}</small>}
     </div>
     {open&&<form className="jc-feedback-form" onSubmit={e=>{e.preventDefault();save("down");}}>
-      <div className="jc-feedback-head"><strong>What went wrong?</strong><button className="icon" type="button" aria-label="Close feedback" disabled={busy} onClick={()=>setOpen(false)}><X size={17}/></button></div>
-      <label>Reason<select value={reason} onChange={e=>setReason(e.target.value)} required disabled={busy}><option value="">Choose a reason</option>{REASONS.map(r=><option key={r}>{r}</option>)}</select></label>
-      <label>How should I improve this answer?<textarea value={comment} onChange={e=>setComment(e.target.value)} maxLength={400} rows={3} placeholder="Tell us what was missing or incorrect…" disabled={busy}/></label>
-      <label>Suggested correct answer (optional)<textarea value={correction} onChange={e=>setCorrection(e.target.value)} maxLength={400} rows={2} placeholder="Provide a correction if you know it" disabled={busy}/></label>
-      <div className="jc-feedback-actions"><button className="primary" disabled={busy||!reason}>{busy?"Saving…":"Submit feedback"}</button><button className="outline" type="button" disabled={busy} onClick={()=>setOpen(false)}>Cancel</button></div>
+      <div className="jc-feedback-head"><strong>{t("What went wrong?")}</strong><button className="icon" type="button" aria-label={t("Close feedback")} disabled={busy} onClick={()=>setOpen(false)}><X size={17}/></button></div>
+      <label>{t("Reason")}<select value={reason} onChange={e=>setReason(e.target.value)} required disabled={busy}><option value="">{t("Choose a reason")}</option>{REASONS.map(r=><option key={r} value={r}>{t(r)}</option>)}</select></label>
+      <label>{t("How should I improve this answer?")}<textarea value={comment} onChange={e=>setComment(e.target.value)} maxLength={400} rows={3} placeholder={t("Tell us what was missing or incorrect…")} disabled={busy}/></label>
+      <label>{t("Suggested correct answer (optional)")}<textarea value={correction} onChange={e=>setCorrection(e.target.value)} maxLength={400} rows={2} placeholder={t("Provide a correction if you know it")} disabled={busy}/></label>
+      <div className="jc-feedback-actions"><button className="primary" disabled={busy||!reason}>{busy?t("Saving…"):t("Submit feedback")}</button><button className="outline" type="button" disabled={busy} onClick={()=>setOpen(false)}>{t("Cancel")}</button></div>
     </form>}
-    {error&&<small className="error" role="alert">{error}</small>}
+    {error&&<small className="error" role="alert">{uiMessage(error)}</small>}
   </div>;
 }
+

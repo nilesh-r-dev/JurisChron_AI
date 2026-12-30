@@ -1,9 +1,11 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import { useMemberWorkspace } from "../hooks/useWorkspaceApi";
 import { MemberCaseActions, MemberDocumentManager } from "../components/MemberCaseActions";
 import { useRef } from "react";
 import { FileText, ArrowRight, Upload } from "lucide-react";
 
 export default function Cases({ ui }) {
+  useLanguage();
   const member=useMemberWorkspace();
   const input = useRef(null);
 
@@ -13,8 +15,8 @@ export default function Cases({ ui }) {
 
       <div className="page-heading">
         <div>
-          <h1>Saved cases</h1>
-          <p>Select a case to start a separate conversation.</p>
+          <h1>{t("Saved cases")}</h1>
+          <p>{t("Select a case to start a separate conversation.")}</p>
         </div>
 
         <input
@@ -35,17 +37,15 @@ export default function Cases({ ui }) {
           disabled={ui.busy}
           onClick={() => input.current.click()}
         >
-          <Upload size={18} />
-          Upload documents
-        </button>
+          <Upload size={18} />{t("Upload documents")}</button>
 
       </div>
 
       {ui.pending && (
-        <p className="loading">{ui.pending}</p>
+        <p className="loading">{uiMessage(ui.pending)}</p>
       )}
 
-      {!ui.cases.length && <p>No saved cases found.</p>}
+      {!ui.cases.length && <p>{t("No saved cases found.")}</p>}
 
       {ui.cloud && <MemberDocumentManager ui={ui} caseLibrary />}
 
@@ -61,19 +61,15 @@ export default function Cases({ ui }) {
 
             <FileText size={25} />
 
-            <h3>{item.case_number || "Unnumbered case"}</h3>
+            <h3>{item.case_number || t("Unnumbered case")}</h3>
 
             <small>{item.case_id}</small>
 
             <p>
-              {item.document_count ?? "Unknown"} documents
-              {" | "}
-              {item.page_count ?? "Unknown"} pages
-            </p>
+              {item.document_count ?? t("Unknown")}{" "+t("documents")}{" | "}
+              {item.page_count ?? t("Unknown")}{" "+t("pages")}</p>
 
-            <b>
-              Open case chat
-              <ArrowRight size={16} />
+            <b>{t("Open case chat")}<ArrowRight size={16} />
             </b>
 
           </button>

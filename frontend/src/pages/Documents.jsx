@@ -1,9 +1,11 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import { useState as useMemberPageRevision } from "react";
 import { MemberDocumentManager } from "../components/MemberCaseActions";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceApi, useMemberWorkspace } from "../hooks/useWorkspaceApi";
 
 function Documents({ ui }) {
+  useLanguage();
   const api=useWorkspaceApi(true), member=useMemberWorkspace();
 
   const [id, setId] = useState(ui.caseId || "");
@@ -83,8 +85,8 @@ function Documents({ ui }) {
       <div className="page-heading">
 
         <div>
-          <h1>Documents</h1>
-          <p>{member?"Inspect extracted document and image text.":"Inspect extracted PDF pages, OCR text and document records."}</p>
+          <h1>{t("Documents")}</h1>
+          <p>{member?t("Inspect extracted document and image text."):t("Inspect extracted PDF pages, OCR text and document records.")}</p>
         </div>
 
         <input
@@ -107,16 +109,14 @@ function Documents({ ui }) {
           className="primary"
           disabled={ui.busy}
           onClick={() => input.current.click()}
-        >
-          Upload documents
-        </button>
+        >{t("Upload documents")}</button>
 
       </div>
 
       <div className="research-controls">
 
         <select
-          aria-label="Select case"
+          aria-label={t("Select case")}
           value={id}
           onChange={event => {
             setSelected(null);
@@ -124,7 +124,7 @@ function Documents({ ui }) {
           }}
         >
 
-          <option value="">Select a case</option>
+          <option value="">{t("Select a case")}</option>
 
           {ui.cases.map(item => (
 
@@ -132,7 +132,7 @@ function Documents({ ui }) {
               key={item.case_id}
               value={item.case_id}
             >
-              {item.case_number || "Unnumbered case"} -
+              {item.case_number || t("Unnumbered case")} -
               {" "}{item.case_id.slice(0, 8)}
             </option>
 
@@ -146,29 +146,24 @@ function Documents({ ui }) {
             className="outline"
             disabled={ui.busy}
             onClick={() => ui.newChat(id)}
-          >
-            Ask about documents
-          </button>
+          >{t("Ask about documents")}</button>
 
         )}
 
       </div>
 
-      {ui.pending && <p className="loading">{ui.pending}</p>}
+      {ui.pending && <p className="loading">{uiMessage(ui.pending)}</p>}
 
-      {loading && <p className="loading">Loading document records...</p>}
+      {loading && <p className="loading">{t("Loading document records...")}</p>}
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error">{uiMessage(error)}</p>}
 
       {id && !loading && !error && (
-        <p>{pages.length} extracted records</p>
+        <p>{pages.length}{" "+t("extracted records")}</p>
       )}
 
       {hasDocx && (
-        <small>
-          The page-reading API uses paragraph numbers in cases
-          containing DOCX files. Other records remain listed.
-        </small>
+        <small>{t("The page-reading API uses paragraph numbers in cases containing DOCX files. Other records remain listed.")}</small>
       )}
 
       {!!pages.length && (
@@ -179,10 +174,10 @@ function Documents({ ui }) {
 
             <thead>
               <tr>
-                <th>Document</th>
-                <th>Reference</th>
-                <th>Lines</th>
-                <th>Read</th>
+                <th>{t("Document")}</th>
+                <th>{t("Reference")}</th>
+                <th>{t("Lines")}</th>
+                <th>{t("Read")}</th>
               </tr>
             </thead>
 
@@ -208,7 +203,7 @@ function Documents({ ui }) {
 
                   <tr key={index}>
 
-                    <td>{page.filename || "Unnamed document"}</td>
+                    <td>{page.filename || t("Unnamed document")}</td>
 
                     <td>{reference}</td>
 
@@ -219,9 +214,7 @@ function Documents({ ui }) {
                         className="outline"
                         disabled={number == null || reading}
                         onClick={() => setSelected(number)}
-                      >
-                        Read text
-                      </button>
+                      >{t("Read text")}</button>
                     </td>
 
                   </tr>
@@ -237,7 +230,7 @@ function Documents({ ui }) {
 
       )}
 
-      {reading && <p className="loading">Loading source text...</p>}
+      {reading && <p className="loading">{t("Loading source text...")}</p>}
 
       {detailError && <p className="error">{detailError}</p>}
 
@@ -245,10 +238,9 @@ function Documents({ ui }) {
 
         <article className="dashboard-panel" key={index}>
 
-          <h3>{page.filename || "Extracted record"}</h3>
+          <h3>{page.filename || t("Extracted record")}</h3>
 
-          <p>
-            Page / paragraph{" "}
+          <p>{t("Page / paragraph")}{" "}
             {page.page_number ?? page.paragraph_number ?? selected}
           </p>
 
@@ -262,7 +254,7 @@ function Documents({ ui }) {
                     : line.text || ""
                 ).join("\n")
 
-              : page.text || "No extracted text returned."
+              : page.text || t("No extracted text returned.")
 
             }
 
@@ -276,5 +268,6 @@ function Documents({ ui }) {
   );
 }
 
-export default function DocumentsWithMemberTools(props){const member=useMemberWorkspace();const [revision,setRevision]=useMemberPageRevision(0);return <>{member&&<MemberDocumentManager ui={props.ui} legacyRecords={true} onChanged={()=>setRevision(v=>v+1)}/>}<Documents key={revision} {...props}/></>;}
+export default function DocumentsWithMemberTools(props){
+  useLanguage();const member=useMemberWorkspace();const [revision,setRevision]=useMemberPageRevision(0);return <>{member&&<MemberDocumentManager ui={props.ui} legacyRecords={true} onChanged={()=>setRevision(v=>v+1)}/>}<Documents key={revision} {...props}/></>;}
 

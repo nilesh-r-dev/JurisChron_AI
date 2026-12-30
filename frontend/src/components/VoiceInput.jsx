@@ -1,3 +1,4 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, ChevronDown, X, ShieldCheck } from "lucide-react";
 import "./VoiceInput.css";
@@ -28,6 +29,7 @@ const errors = {
 export default function VoiceInput({
   value = "", onText, disabled = false, caseSelected = false, contextKey = "",
 }) {
+  useLanguage();
   const [language, setLanguage] = useState("en-IN");
   const [phase, setPhase] = useState("idle");
   const [panel, setPanel] = useState(false);
@@ -250,42 +252,42 @@ export default function VoiceInput({
         <button type="button"
           className={"jc-voice-mic icon" + (recording ? " jc-voice-recording" : "")}
           disabled={disabled || phase === "installing" || phase === "stopping"}
-          aria-label={busy && phase !== "installing" ? "Stop voice input" : "Start voice input"}
+          aria-label={busy && phase !== "installing" ? t("Stop voice input") : t("Start voice input")}
           aria-pressed={recording}
-          title={recording ? "Stop voice input" : "Dictate a question"}
+          title={recording ? t("Stop voice input") : t("Dictate a question")}
           onClick={runRef.current ? stop : start}>
           {recording ? <Square size={17} fill="currentColor" /> : <Mic size={20}/>}
         </button>
-        <button type="button" className="jc-voice-language" aria-label="Voice settings"
-          title="Voice language and privacy" aria-expanded={panel} onClick={() => setPanel(v => !v)}>
+        <button type="button" className="jc-voice-language" aria-label={t("Voice settings")}
+          title={t("Voice language and privacy")} aria-expanded={panel} onClick={() => setPanel(v => !v)}>
           <span>{selected.short}</span><ChevronDown size={13} />
         </button>
       </div>
-      {panel && <div className="jc-voice-panel" role="group" aria-label="Voice input settings">
+      {panel && <div className="jc-voice-panel" role="group" aria-label={t("Voice input settings")}>
         <div className="jc-voice-head">
-          <strong>Voice input</strong>
-          <button type="button" className="icon" aria-label="Close voice settings" onClick={() => setPanel(false)}><X size={16}/></button>
+          <strong>{t("Voice input")}</strong>
+          <button type="button" className="icon" aria-label={t("Close voice settings")} onClick={() => setPanel(false)}><X size={16}/></button>
         </div>
-        <label className="jc-voice-label" htmlFor="jc-voice-language">Speech language</label>
+        <label className="jc-voice-label" htmlFor="jc-voice-language">{t("Speech language")}</label>
         <select id="jc-voice-language" value={language}
           disabled={busy || disabled} onChange={e => { setLanguage(e.target.value); setPack(""); setMessage(""); }}>
-          {LANGUAGES.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          {LANGUAGES.map(item => <option key={item.id} value={item.id}>{t(item.name)}</option>)}
         </select>
-        <p className="jc-voice-private"><ShieldCheck size={16}/>{local ? "On-device recognition only" : "Browser speech service allowed"}</p>
+        <p className="jc-voice-private"><ShieldCheck size={16}/>{local ? t("On-device recognition only") : t("Browser speech service allowed")}</p>
         {!caseSelected && <label className="jc-voice-consent">
           <input type="checkbox" checked={allowService} disabled={busy || disabled}
             onChange={e => { setAllowService(e.target.checked); setPack(""); setMessage(""); }}/>
-          <span>Allow the browser speech service. Audio may be sent online; do not dictate confidential information.</span>
+          <span>{t("Allow the browser speech service. Audio may be sent online; do not dictate confidential information.")}</span>
         </label>}
-        {caseSelected && <p className="jc-voice-notice">Case conversations use local speech only.</p>}
+        {caseSelected && <p className="jc-voice-notice">{t("Case conversations use local speech only.")}</p>}
         {local && pack === "downloadable" && typeof recognitionClass()?.install === "function" &&
-          <button type="button" className="outline jc-voice-pack" disabled={busy || disabled} onClick={installPack}>Install language pack</button>}
-        {message && <p className="jc-voice-status" role="status" aria-live="polite">{message}</p>}
+          <button type="button" className="outline jc-voice-pack" disabled={busy || disabled} onClick={installPack}>{t("Install language pack")}</button>}
+        {message && <p className="jc-voice-status" role="status" aria-live="polite">{uiMessage(message)}</p>}
         {runRef.current && <button type="button" className="outline jc-voice-cancel"
-          onClick={() => abandon("Voice input cancelled.")}>Cancel recording</button>}
-        {!message && <p className="jc-voice-notice">Dictation fills your question box. Nothing is sent until you submit it.</p>}
+          onClick={() => abandon("Voice input cancelled.")}>{t("Cancel recording")}</button>}
+        {!message && <p className="jc-voice-notice">{t("Dictation fills your question box. Nothing is sent until you submit it.")}</p>}
       </div>}
-      {!panel && (recording || message) && <span className="jc-voice-hidden-status" role="status">{recording ? "Recording voice" : message}</span>}
+      {!panel && (recording || message) && <span className="jc-voice-hidden-status" role="status">{recording ? t("Recording voice") : t(message)}</span>}
     </div>
   );
 }

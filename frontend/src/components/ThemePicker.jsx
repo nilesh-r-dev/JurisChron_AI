@@ -1,13 +1,15 @@
+import { t, useLanguage } from "../i18n/language.jsx";
 import { Check } from "lucide-react";
 import { useId } from "react";
 import { useTheme, THEMES } from "../hooks/useTheme";
 
 export default function ThemePicker() {
+  useLanguage();
   const { theme, setTheme } = useTheme();
   const name = useId();
 
   return (
-    <fieldset className="jc-theme-list" aria-label="App theme">
+    <fieldset className="jc-theme-list" aria-label={t("App theme")}>
       {THEMES.map(item => (
         <label key={item.id} className="jc-theme-option">
           <input
@@ -22,8 +24,8 @@ export default function ThemePicker() {
             <span style={{ background: item.panel }} />
           </span>
           <span className="jc-settings-copy">
-            <strong>{item.name}</strong>
-            <small>{item.dark ? "Dark theme" : "Light theme"}</small>
+            <strong>{t(item.name)}</strong>
+            <small>{item.dark ? t("Dark theme") : t("Light theme")}</small>
           </span>
           <span className="jc-theme-check" aria-hidden="true">
             {theme === item.id && <Check size={16} />}

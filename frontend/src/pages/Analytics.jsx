@@ -1,3 +1,4 @@
+import { t, useLanguage } from "../i18n/language.jsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWorkspaceApi } from "../hooks/useWorkspaceApi";
 import "./Analytics.css";
@@ -20,7 +21,7 @@ const STATUS_LABELS = {
 const STATUS_ORDER = Object.keys(STATUS_LABELS);
 const numberFormat = new Intl.NumberFormat();
 const formatCount = value => numberFormat.format(value);
-const labelFor = key => STATUS_LABELS[key] || key.replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase());
+const labelFor = key => t(STATUS_LABELS[key] || key.replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase()));
 
 function countEntries(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
@@ -31,11 +32,13 @@ function countEntries(value) {
 }
 
 function CountCard({ label, value }) {
-  return <div className="stat-card"><small>{label}</small><strong>{formatCount(value)}</strong></div>;
+  useLanguage();
+  return <div className="stat-card"><small>{t(label)}</small><strong>{formatCount(value)}</strong></div>;
 }
 
 function CountBreakdown({ entries, total, label }) {
-  return <ul className="analytics-breakdown" aria-label={label}>
+  useLanguage();
+  return <ul className="analytics-breakdown" aria-label={t(label)}>
     {entries.map(([key, count]) => (
       <li key={key}>
         <div className="analytics-breakdown-label">
@@ -50,13 +53,14 @@ function CountBreakdown({ entries, total, label }) {
 }
 
 function Feedback({ counts }) {
+  useLanguage();
   const helpful = counts.find(([key]) => key === "up")?.[1] || 0;
   const unhelpful = counts.find(([key]) => key === "down")?.[1] || 0;
   if (!helpful && !unhelpful) return null;
   return <section className="dashboard-panel analytics-feedback">
-    <h2>Response feedback</h2>
+    <h2>{t("Response feedback")}</h2>
     <CountBreakdown entries={[["helpful", helpful], ["unhelpful", unhelpful]]}
-      total={helpful + unhelpful} label="Feedback ratings" />
+      total={helpful + unhelpful} label={t("Feedback ratings")} />
   </section>;
 }
 
@@ -64,6 +68,7 @@ function Feedback({ counts }) {
 // measurements, never an empty table or a synthetic "unavailable" card.
 // Kept separate from network state so rendering is easy to test.
 export function AnalyticsContent({ metrics, duration, busy = false, error = "" }) {
+  useLanguage();
   const statuses = countEntries(metrics?.saved_chat_statuses).sort(([a], [b]) => {
     const rank = key => STATUS_ORDER.includes(key) ? STATUS_ORDER.indexOf(key) : STATUS_ORDER.length;
     return rank(a) - rank(b) || a.localeCompare(b);
@@ -89,30 +94,30 @@ export function AnalyticsContent({ metrics, duration, busy = false, error = "" }
   const knownFeedback = metrics && typeof metrics.feedback_counts === "object" && metrics.feedback_counts !== null;
 
   return <>
-    {error && <p className="error analytics-error" role="alert">{error}{metrics ? " Showing last loaded activity." : ""}</p>}
-    {busy && !metrics && <p className="analytics-empty" role="status">Loading analytics…</p>}
+    {error && <p className="error analytics-error" role="alert">{error}{metrics ? " "+t("Showing last loaded activity.") : ""}</p>}
+    {busy && !metrics && <p className="analytics-empty" role="status">{t("Loading analytics…")}</p>}
     {!busy && !error && metrics && !hasActivity && !hasOptionalData &&
-      <p className="analytics-empty">Your activity will appear here after you start a conversation.</p>}
+      <p className="analytics-empty">{t("Your activity will appear here after you start a conversation.")}</p>}
 
     {hasActivity && <div className="stats-grid analytics-overview">
-      {knownActivity && <CountCard label="Saved responses" value={total} />}
-      {knownActivity && <CountCard label="Completed answers" value={completed} />}
-      {knownFeedback && <CountCard label="Feedback submitted" value={feedbackTotal} />}
+      {knownActivity && <CountCard label={t("Saved responses")} value={total} />}
+      {knownActivity && <CountCard label={t("Completed answers")} value={completed} />}
+      {knownFeedback && <CountCard label={t("Feedback submitted")} value={feedbackTotal} />}
     </div>}
 
     {(total > 0 || feedbackTotal > 0) && <div className="analytics-details">
       {total > 0 && <section className="dashboard-panel">
-        <h2>Response activity</h2>
-        <CountBreakdown entries={statuses} total={total} label="Saved response outcomes" />
+        <h2>{t("Response activity")}</h2>
+        <CountBreakdown entries={statuses} total={total} label={t("Saved response outcomes")} />
       </section>}
       <Feedback counts={ratings} />
     </div>}
 
     {http.length > 0 && <section className="dashboard-panel">
-      <h2>HTTP performance</h2>
+      <h2>{t("HTTP performance")}</h2>
       <div className="table-wrap">
         <table className="data-table">
-          <thead><tr><th>Endpoint</th><th>Requests</th><th>Average ms</th><th>Maximum ms</th><th>HTTP errors</th></tr></thead>
+          <thead><tr><th>{t("Endpoint")}</th><th>{t("Requests")}</th><th>{t("Average ms")}</th><th>{t("Maximum ms")}</th><th>{t("HTTP errors")}</th></tr></thead>
           <tbody>{http.map((row, index) => <tr key={`${row.route}:${index}`}>
             <td>{row.route}</td><td>{row.requests}</td><td>{row.mean_ms}</td><td>{row.max_ms}</td><td>{row.http_errors}</td>
           </tr>)}</tbody>
@@ -121,27 +126,28 @@ export function AnalyticsContent({ metrics, duration, busy = false, error = "" }
     </section>}
 
     {verification.length > 0 && <section className="dashboard-panel">
-      <h2>Answer verification</h2>
+      <h2>{t("Answer verification")}</h2>
       {verification.map(([status, count]) => <div className="service-row" key={status}>
         <span>{labelFor(status)}</span><strong>{formatCount(count)}</strong>
       </div>)}
     </section>}
 
     {durationValues.length > 0 && <section className="dashboard-panel">
-      <h2>Historical duration model</h2>
+      <h2>{t("Historical duration model")}</h2>
       <div className="stats-grid">
         {durationValues.map(([label, value]) => <div className="stat-card" key={label}>
-          <small>{label}</small><strong>{value}</strong>
+          <small>{t(label)}</small><strong>{value}</strong>
         </div>)}
       </div>
       {duration.quality_warning && <p>{duration.quality_warning}</p>}
       {duration.limitation && <p>{duration.limitation}</p>}
-      <small>Historical evaluation, not a forecast of a pending case.</small>
+      <small>{t("Historical evaluation, not a forecast of a pending case.")}</small>
     </section>}
   </>;
 }
 
 export default function Analytics() {
+  useLanguage();
   const api = useWorkspaceApi();
   const [metrics, setMetrics] = useState(null);
   const [duration, setDuration] = useState(null);
@@ -178,9 +184,9 @@ export default function Analytics() {
 
   return <section className="page analytics-page">
     <div className="page-heading">
-      <div><h1>Analytics</h1><p>Your saved responses and feedback.</p></div>
+      <div><h1>{t("Analytics")}</h1><p>{t("Your saved responses and feedback.")}</p></div>
       <button className="outline" onClick={load} disabled={busy}>
-        {busy ? "Loading…" : "Refresh"}
+        {busy ? t("Loading…") : t("Refresh")}
       </button>
     </div>
     <AnalyticsContent metrics={metrics} duration={duration} busy={busy} error={error} />

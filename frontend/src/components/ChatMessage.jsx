@@ -1,3 +1,4 @@
+import { t, uiMessage, useLanguage } from "../i18n/language.jsx";
 import {visibleSourceReference} from "../services/sourcePresentation.js";
 import {useWorkspaceApi} from "../hooks/useWorkspaceApi";
 import {useState} from "react";
@@ -55,6 +56,7 @@ function safeUrl(url) {
 
 
 export default function ChatMessage({ message }) {
+  useLanguage();
 
   const data = message.response || message;
   const api=useWorkspaceApi(),[downloadError,setDownloadError]=useState("");
@@ -110,7 +112,7 @@ export default function ChatMessage({ message }) {
 
           <strong>JurisChron AI</strong>
 
-          {!data.cloud && data.status === "unavailable" && <small>Temporarily unavailable</small>}
+          {!data.cloud && data.status === "unavailable" && <small>{t("Temporarily unavailable")}</small>}
 
         </div>
 
@@ -144,7 +146,7 @@ export default function ChatMessage({ message }) {
 
           >
 
-            {data.translated_answer || data.answer || message.answer || "No answer returned."}
+            {["queued","running"].includes(data.status)?t("Generating response…"):data.translated_answer || data.answer || message.answer || t("No answer returned.")}
 
           </ReactMarkdown>
 
@@ -158,9 +160,7 @@ export default function ChatMessage({ message }) {
 
             <summary>
 
-              <BookOpen size={16} />
-
-              Sources ({sources.length})
+              <BookOpen size={16} />{t("Sources (")}{sources.length})
 
             </summary>
 
@@ -188,7 +188,7 @@ export default function ChatMessage({ message }) {
 
 
 
-                {data.cloud&&source.document_id&&<button type="button" className="outline" onClick={()=>download(source)}>Download source</button>}
+                {data.cloud&&source.document_id&&<button type="button" className="outline" onClick={()=>download(source)}>{t("Download source")}</button>}
                 {((!data.cloud||["public_law","public_judgment"].includes(source.source_kind))&&source.source_url) && (
 
                   <a
@@ -199,11 +199,7 @@ export default function ChatMessage({ message }) {
 
                     rel="noreferrer"
 
-                  >
-
-                    View source
-
-                  </a>
+                  >{t("View source")}</a>
 
                 )}
 
@@ -223,22 +219,16 @@ export default function ChatMessage({ message }) {
       {/* JC_V3_QUALITY_DISPLAY */}
 
       {data.translation_status === "unavailable_english_retained" &&
-        <small>
-          Translation could not be completed safely.
-          Showing the original English answer.
-        </small>
+        <small>{t("Translation could not be completed safely. Showing the original English answer.")}</small>
       }
 
       {data.quality?.status &&
-        <small>
-          Answer checks: {data.quality.status.replaceAll("_", " ")}.
-          Not an independent factual verification.
-        </small>
+        <small>{t("Answer checks:")+" "}{t(data.quality.status.replaceAll("_", " "))}{t(". Not an independent factual verification.")}</small>
       }
 
       {data.translated_answer && data.answer &&
         <details className="sources">
-          <summary>Original English answer</summary>
+          <summary>{t("Original English answer")}</summary>
           <div style={{
             whiteSpace: "pre-wrap",
             overflowWrap: "anywhere"
@@ -248,7 +238,7 @@ export default function ChatMessage({ message }) {
         </details>
       }
 
-    {downloadError&&<small role="alert">{downloadError}</small>}
+    {downloadError&&<small role="alert">{uiMessage(downloadError)}</small>}
     <HybridFeedback message={message}/>
   </article>
 
