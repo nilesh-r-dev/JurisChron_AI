@@ -4,7 +4,7 @@ from pathlib import Path
 from backend.cloud_schema import connect_database,migration_data,verify_schema
 from backend.cloud_workspace_schema import verify_workspace
 from backend.cloud_retrieval_schema import verify_retrieval
-from backend.cloud_auth_schema import verify_fn
+from backend.cloud_auth_schema import verify_fns
 
 PATH=Path(__file__).with_name('cloud_documents_v7.sql')
 
@@ -15,8 +15,8 @@ def migration_data_v7():
 def verify_documents(cur):
     cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=7')
     if cur.fetchone()!=(migration_data_v7()[1],):raise RuntimeError('Document management checksum mismatch')
-    for fn in ('jc_storage_deletable(text)','jc_storage_insertable(text)'):
-        verify_fn(cur,'jc_auth_internal.'+fn,True)
+    verify_fns(cur,{'jc_auth_internal.'+fn:True for fn in
+        ('jc_storage_deletable(text)','jc_storage_insertable(text)')})
     cur.execute("""SELECT policyname,permissive,roles,cmd,qual,with_check FROM pg_catalog.pg_policies
        WHERE schemaname='storage' AND tablename='objects'
          AND policyname IN ('jc_private_documents_no_delete','jc_private_documents_delete','jc_private_documents_insert_guard')""")

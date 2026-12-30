@@ -1,4 +1,3 @@
-import LearningStudio from "./pages/LearningStudio";
 import { useTheme } from "./hooks/useTheme";
 import { ChatProvider } from "./context/ChatContext";
 import {
@@ -21,6 +20,7 @@ import { useWorkspaceApi, useMemberWorkspace } from "./hooks/useWorkspaceApi";
 import { useWorkspaceAccount } from "./components/AuthGate";
 import MainLayout from "./layouts/MainLayout";
 
+const LearningStudio = lazy(() => import("./pages/LearningStudio"));
 const Chat = lazy(() => import("./pages/Chat"));
 const Cases = lazy(() => import("./pages/Cases"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -75,48 +75,32 @@ export default function App() {
 
   async function refresh() {
 
-    const [health, history, library] =
-      await Promise.allSettled([
-        api("/chat/health"),
-        api("/chat/sessions?limit=200"),
-        api("/cases")
-      ]);
-
-    if(cloud&&health.status==="fulfilled"){
-      setWorkerOnline(!!health.value?.worker_online);
-      setAiProvider(health.value?.ai_provider||"ollama");
-      setPrivateAiAllowed(health.value?.private_ai_allowed===true);
-    }else if(cloud){setPrivateAiAllowed(false)}
-    setOnline(
-      health.status === "fulfilled" &&
-      health.value?.status === "ok"
-    );
-
-    if (history.status === "fulfilled") {
-
-      const list = history.value.sessions || [];
-
-      setSessions(list);
-      setTotalChats(history.value.total ?? list.length);
-
-      setActive(old => old
-        ? list.find(s => s.session_id === old.session_id) || old
-        : null
-      );
-    }
-
-    if (library.status === "fulfilled") {
-      setCases(library.value.cases || []);
-    }
-
-    const failed = [health, history, library]
-      .filter(item => item.status === "rejected");
-
-    if (failed.length) {
-      setError(
-        failed.map(item => item.reason.message).join(" | ")
-      );
-    }
+    // Apply each response as soon as it arrives rather than holding the case
+    // list and chat history until the slowest startup endpoint has finished.
+    const jobs = [
+      api("/chat/health").then(health => {
+        if(cloud){
+          setWorkerOnline(!!health?.worker_online);
+          setAiProvider(health?.ai_provider||"ollama");
+          setPrivateAiAllowed(health?.private_ai_allowed===true);
+        }
+        setOnline(health?.status==="ok");
+      }, error => {
+        if(cloud)setPrivateAiAllowed(false);
+        setOnline(false);
+        throw error;
+      }),
+      api("/chat/sessions?limit=200").then(history => {
+        const list = history.sessions || [];
+        setSessions(list);
+        setTotalChats(history.total ?? list.length);
+        setActive(old => old ? list.find(s => s.session_id === old.session_id) || old : null);
+      }),
+      api("/cases").then(library => setCases(library.cases || []))
+    ];
+    const results=await Promise.allSettled(jobs);
+    const failed=results.filter(item=>item.status==="rejected");
+    if(failed.length)setError(failed.map(item=>item.reason.message).join(" | "));
   }
 
   

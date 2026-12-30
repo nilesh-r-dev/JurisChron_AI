@@ -17,11 +17,32 @@ def verify_fn(cur, signature, definer):
         has_function_privilege('service_role',p.oid,'EXECUTE')
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(%s)""", (signature,))
-    row = cur.fetchone()
+    _verify_fn_row(cur.fetchone(), definer)
+
+
+def _verify_fn_row(row, definer):
     if not row or row[0] != definer or not row[1] or not any(x in ('search_path=""', 'search_path=') for x in row[1]):
         raise RuntimeError('Unsafe auth function configuration')
     if tuple(row[2:]) != (False, True, False):
         raise RuntimeError('Unexpected auth function privilege')
+
+
+def verify_fns(cur, expected):
+    # The same catalog/ACL checks, for every expected signature in one SQL
+    # round trip. LEFT JOIN keeps missing functions visible and fails closed.
+    cur.execute("""SELECT requested.signature, p.prosecdef, p.proconfig,
+        has_function_privilege('anon',p.oid,'EXECUTE'),
+        has_function_privilege('authenticated',p.oid,'EXECUTE'),
+        has_function_privilege('service_role',p.oid,'EXECUTE')
+        FROM unnest(%s::text[]) AS requested(signature)
+        LEFT JOIN pg_catalog.pg_proc p
+        ON p.oid=pg_catalog.to_regprocedure(requested.signature)
+        """, (list(expected),))
+    rows = cur.fetchall()
+    if len(rows) != len(expected) or {row[0] for row in rows} != set(expected):
+        raise RuntimeError('Auth function verification incomplete')
+    for signature, *row in rows:
+        _verify_fn_row(row, expected[signature])
 
 
 def verify_auth_schema(cur, checksum, hardened=True, workspace=False):
@@ -32,10 +53,10 @@ def verify_auth_schema(cur, checksum, hardened=True, workspace=False):
         cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=3')
         if cur.fetchone() != (migration_data_v3()[1],):
             raise RuntimeError('Auth hardening migration checksum mismatch')
-    for name in FUNCTIONS:
-        verify_fn(cur, 'public.'+name, not hardened)
-        if hardened:
-            verify_fn(cur, 'jc_auth_internal.'+name, True)
+    expected = {'public.'+name: not hardened for name in FUNCTIONS}
+    if hardened:
+        expected.update({'jc_auth_internal.'+name: True for name in FUNCTIONS})
+    verify_fns(cur, expected)
     if hardened:
         for role, allowed in [('anon',False),('authenticated',True),('service_role',False)]:
             cur.execute("SELECT has_schema_privilege(%s,'jc_auth_internal','USAGE')", (role,))

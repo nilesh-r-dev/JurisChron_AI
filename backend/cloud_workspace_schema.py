@@ -2,7 +2,7 @@
 import hashlib
 from pathlib import Path
 from backend.cloud_schema import connect_database, migration_data, verify_schema
-from backend.cloud_auth_schema import migration_data_v2,verify_auth_schema,verify_fn
+from backend.cloud_auth_schema import migration_data_v2,verify_auth_schema,verify_fns
 
 PATH=Path(__file__).with_name('cloud_workspace_v4.sql')
 IMAGE_MIGRATION=Path(__file__).with_name('cloud_images_v6.sql')
@@ -30,10 +30,10 @@ def verify_workspace(cur):
     if cur.fetchone()!=(migration_data_v4()[1],): raise RuntimeError('Workspace migration checksum mismatch')
     cur.execute('SELECT checksum FROM jc_cloud.schema_migrations WHERE version=6')
     if cur.fetchone()!=(image_migration_data()[1],): raise RuntimeError('Image migration checksum mismatch')
-    for name in FUNCTIONS:
-        verify_fn(cur,'public.'+name,False)
-        verify_fn(cur,'jc_auth_internal.'+name,True)
-    verify_fn(cur,'jc_auth_internal.jc_storage_allowed(text)',True)
+    expected = {'public.'+name:False for name in FUNCTIONS}
+    expected.update({'jc_auth_internal.'+name:True for name in FUNCTIONS})
+    expected['jc_auth_internal.jc_storage_allowed(text)']=True
+    verify_fns(cur,expected)
     cur.execute("SELECT policyname,permissive,roles,cmd FROM pg_catalog.pg_policies WHERE schemaname='storage' AND tablename='objects'")
     found={name:(perm,roles[0],cmd) for name,perm,roles,cmd in cur.fetchall() if len(roles)==1}
     if any(found.get(name)!=expected for name,expected in POLICIES.items()):

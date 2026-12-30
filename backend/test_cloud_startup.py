@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 from backend import cloud_check as startup
-from backend.cloud_auth_schema import verify_fn
+from backend.cloud_auth_schema import verify_fn, verify_fns
 
 
 class StartupTests(unittest.TestCase):
@@ -59,6 +59,28 @@ class StartupTests(unittest.TestCase):
             cur.fetchone.return_value=bad
             with self.assertRaises(RuntimeError):
                 verify_fn(cur,'jc_auth_internal.example()',True)
+
+    def test_grouped_function_checks_reject_every_unsafe_or_missing_function(self):
+        expected={'public.a()':False,'jc_auth_internal.a()':True}
+        valid=[('public.a()',False,['search_path='],False,True,False),
+               ('jc_auth_internal.a()',True,['search_path=""'],False,True,False)]
+        cur=MagicMock()
+        cur.fetchall.return_value=valid
+        verify_fns(cur,expected)
+        cur.execute.assert_called_once()
+        self.assertEqual(cur.execute.call_args.args[1],(list(expected),))
+        for invalid in [
+            valid[:1], [valid[0],valid[0]],
+            [valid[0],('jc_auth_internal.a()',None,None,None,None,None)],
+            [valid[0],('jc_auth_internal.a()',False,['search_path='],False,True,False)],
+            [valid[0],('jc_auth_internal.a()',True,['search_path=public'],False,True,False)],
+            [valid[0],('jc_auth_internal.a()',True,['search_path='],True,True,False)],
+            [valid[0],('jc_auth_internal.a()',True,['search_path='],False,False,False)],
+            [valid[0],('jc_auth_internal.a()',True,['search_path='],False,True,True)],
+        ]:
+            cur.fetchall.return_value=invalid
+            with self.assertRaises(RuntimeError):
+                verify_fns(cur,expected)
 
 
 if __name__ == '__main__':

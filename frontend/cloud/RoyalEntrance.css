@@ -49,11 +49,7 @@
 .jc-entrance-shade { z-index: -1; background: linear-gradient(90deg,#070f1cd9 0%,#080f1b82 48%,#080f1b00 77%),linear-gradient(0deg,#080f1aca 0%,transparent 30%); }
 .jc-entrance-hero-inner { width: min(1500px, 100%); margin: auto; }
 .jc-entrance-copy { max-width: 700px; }
-.jc-entrance-copy > * { animation: jc-royal-enter .7s cubic-bezier(.2,.7,.15,1) both; }
-.jc-entrance-copy > :nth-child(2) { animation-delay: .09s; }
-.jc-entrance-copy > :nth-child(3) { animation-delay: .18s; }
-.jc-entrance-copy > :nth-child(4) { animation-delay: .27s; }
-.jc-entrance-copy > :nth-child(5) { animation-delay: .35s; }
+.jc-entrance-copy > * { animation: jc-royal-enter .35s cubic-bezier(.2,.7,.15,1) both; }
 .jc-entrance-kicker { display: flex; align-items: center; gap: 12px; font-size: 11px; font-weight: 650; letter-spacing: .16em; text-transform: uppercase; color: #e7c991; }
 .jc-entrance-kicker span { width: 33px; height: 1px; background: #d5b477; flex-shrink: 0; }
 .jc-entrance-hero h1 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; font-size: clamp(48px, 6.15vw, 91px); letter-spacing: -.045em; line-height: 1.04; margin: 25px 0 23px; text-wrap: balance; }
@@ -113,7 +109,7 @@
   box-shadow: 0 24px 70px #0006, inset 0 1px 0 #ffffff26, inset 0 -1px 0 #ffffff0b;
   -webkit-backdrop-filter: blur(17px) saturate(118%);
   backdrop-filter: blur(17px) saturate(118%);
-  animation: jc-royal-enter .55s ease both;
+  animation: jc-royal-enter .25s ease both;
 }
 @supports not (backdrop-filter: blur(1px)) {
   .jc-royal-auth .jc-auth-card { background: rgba(16,28,43,.88); }

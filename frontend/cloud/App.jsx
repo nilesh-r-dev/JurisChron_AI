@@ -2,9 +2,10 @@ import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } f
 import { Scale, ShieldCheck, LockKeyhole, ArrowRight, Mail, Eye, EyeOff, ArrowLeft, UserRound, CheckCircle2, FolderLock, FolderOpen, FileText, Download, Plus, LogOut, RefreshCw, Upload, LibraryBig, MessageSquare, BookOpen, Settings, Menu, X, Search, BookOpenCheck } from 'lucide-react'
 import CloudChat from './CloudChat.jsx'
 import PublicLanding, { EntranceBrand } from './PublicLanding.jsx'
-import { initialEntranceView, showPublicEntrance } from './entranceState.js'
-const OriginalWorkspace = lazy(() => import('./OriginalContext.jsx'))
-import { cloudClient, currentSession, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword, MIN_PASSWORD_LENGTH, validateNewPassword } from './client.js'
+import { initialEntranceView, showPublicEntrance, canShowEarlyEntrance, hasStoredSession } from './entranceState.js'
+const loadWorkspace = () => import('./OriginalContext.jsx')
+const OriginalWorkspace = lazy(loadWorkspace)
+import { cloudClient, currentSession, verifiedProfile, request, idPath, validateFile, authError, startGoogleSignIn, normalizeEmail, sendRecovery, verifyRecoveryCode, resendSignupCode, verifySignupCode, setAccountPassword, MIN_PASSWORD_LENGTH, validateNewPassword } from './client.js'
 
 const roles = [['student','Student'],['lawyer','Lawyer / Advocate'],['researcher','Legal researcher'],['other','Other']]
 const callback = new URL(location.href)
@@ -211,6 +212,7 @@ class WorkspaceRecovery extends Component {
 export default function App(){
   const [client,setClient]=useState(null),[session,setSession]=useState(null),[booting,setBooting]=useState(true),[error,setError]=useState(''),[authNotice,setAuthNotice]=useState(''),[resetMessage,setResetMessage]=useState(''),[recovery,setRecovery]=useState(false),[user,setUser]=useState(null),[profileError,setProfileError]=useState(''),[editing,setEditing]=useState(false),[retry,setRetry]=useState(0),[profileRetry,setProfileRetry]=useState(0)
   const recoveryFlag=useRef(false), callbackHandled=useRef(false)
+  const [storedSession]=useState(()=>{try{return hasStoredSession(localStorage)}catch{return true}})
   const [authView,setAuthView]=useState(()=>initialEntranceView({callbackRequested,recoveryRequested,pendingRecovery,pendingSignup,pathname:location.pathname}))
   function openAuth(view){setAuthView(view);window.scrollTo(0,0)}
   function openHome(){setAuthNotice('');setResetMessage('');setAuthView(null);window.scrollTo(0,0)}
@@ -257,7 +259,10 @@ export default function App(){
   const notifiedSession=useRef(null)
   useEffect(()=>{let active=true;setUser(null);setEditing(false);setProfileError('')
     if(!uid||!client||recovery)return
-    currentSession(client,uid).then(s=>request('/api/auth/status',{session:s})).then(d=>{if(!d.user||d.user.id!==uid)throw new Error('Account verification failed.');if(active)setUser(d.user)}).catch(e=>{if(active)setProfileError(e.message)})
+    // Start loading the workspace JS while the account is verified; never render
+    // protected content until the verified profile is returned.
+    loadWorkspace().catch(()=>{})
+    verifiedProfile(client,uid).then(u=>{if(active)setUser(u)}).catch(e=>{if(active)setProfileError(e.message)})
     return()=>{active=false}
   },[uid,client,recovery,profileRetry])
   useEffect(()=>{
@@ -273,6 +278,7 @@ export default function App(){
   },[client,uid,user?.id,recovery])
   async function logout(){if(!client)return;const {error}=await client.auth.signOut({scope:'local'});if(error){setProfileError('Sign out could not be completed. Retry.');return}setUser(null);setSession(null);setEditing(false);setAuthNotice('');setAuthView('login')}
   async function saveProfile(data){const s=await currentSession(client,uid);const d=await request('/api/auth/profile',{session:s,method:'PUT',json:data});if(d.user?.id!==uid)throw new Error('Account verification failed.');setUser(d.user);setEditing(false)}
+  if((booting||error)&&canShowEarlyEntrance({session,recovery,authView,authNotice,resetMessage,storedSession}))return <PublicLanding onSignIn={()=>openAuth('login')} onRegister={()=>openAuth('register')}/>
   if(booting||error)return <Shell><Heading title={error?'Connection unavailable':'Connecting securely…'} subtitle={error||'Connecting to JurisChron.'}/>{error&&<button className="jc-auth-button jc-primary" onClick={()=>setRetry(n=>n+1)}>Retry connection <RefreshCw size={18}/></button>}</Shell>
   if(showPublicEntrance({session,recovery,authView,authNotice,resetMessage}))return <PublicLanding onSignIn={()=>openAuth('login')} onRegister={()=>openAuth('register')}/>
   if(recovery||!session)return <Login key={recovery?'recovery':authView||'login'} initialMode={authView} onHome={!recovery&&!callbackRequested&&!recoveryRequested&&!pendingRecovery&&!pendingSignup?openHome:undefined} client={client} session={session} recovery={recovery} callbackError={authNotice} callbackMessage={resetMessage} leaveRecovery={(message='')=>{recoveryFlag.current=false;rememberRecovery(null);setRecovery(false);setAuthNotice('');setResetMessage(message)}}/>

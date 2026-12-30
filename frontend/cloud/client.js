@@ -1,4 +1,3 @@
-import { createClient } from '@supabase/supabase-js'
 import publicAuthConfig from './publicAuthConfig.js'
 const PROJECT = 'https://loxpzgmgbuigwgkmpatx.supabase.co'
 const clientKeys = new WeakMap()
@@ -67,7 +66,9 @@ export async function resolveAuthConfig() {
   catch { throw new Error('Sign-in is temporarily unavailable. Please try again.') }
 }
 export async function cloudClient() {
-  const config = await resolveAuthConfig()
+  // Download the auth SDK in parallel with provider discovery, after the public
+  // entrance can render. The pinned configuration still has to validate.
+  const [config, {createClient}] = await Promise.all([resolveAuthConfig(), import('@supabase/supabase-js')])
   const client = createClient(PROJECT, config.publishable_key, {
     auth: { flowType:'pkce', persistSession:true, autoRefreshToken:true, detectSessionInUrl:false, storageKey:'jc-cloud-auth-v1' },
   })
@@ -91,6 +92,50 @@ export async function currentSession(client, uid) {
   const {data,error} = await client.auth.getSession()
   if(error || !data.session || data.session.user.id !== uid) throw new Error('Your session changed. Please sign in again.')
   return data.session
+}
+// These are the same two authenticated Supabase endpoints used by GET
+// /api/auth/status. The profile RPC independently requires a verified email
+// and a current session and has no caller-supplied user identifier.
+// Only the profile is loaded here; all private case/chat APIs stay on Render.
+export async function verifiedProfile(client, uid, key = clientKeys.get(client)) {
+  const session = await currentSession(client, uid)
+  if (!key) {
+    const {user}=await request('/api/auth/status',{session})
+    if(!user || user.id!==uid)throw new AccountVerificationError()
+    await currentSession(client,uid)
+    return user
+  }
+  const headers = {apikey:key, Authorization:'Bearer '+session.access_token, Accept:'application/json'}
+  async function direct(path, body) {
+    const response = await fetch(PROJECT+path, {
+      method:body === undefined ? 'GET' : 'POST',
+      headers:body === undefined ? headers : {...headers, 'Content-Type':'application/json'},
+      body:body === undefined ? undefined : JSON.stringify(body),
+      cache:'no-store', credentials:'omit', redirect:'error', signal:AbortSignal.timeout(8000)
+    })
+    if (response.status === 401 || response.status === 403) throw new AccountVerificationError()
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
+      throw new Error('Profile service unavailable.')
+    return response.json()
+  }
+  let user
+  try {
+    const verified = await direct('/auth/v1/user')
+    if (verified?.id !== uid || !verified.email || !verified.email_confirmed_at) throw new AccountVerificationError()
+    const profile = await direct('/rest/v1/rpc/jc_get_profile', {})
+    if (profile !== null && (!profile || typeof profile !== 'object' || Array.isArray(profile))) throw new Error('Profile service unavailable.')
+    user = {id:verified.id,email:verified.email,profile}
+  } catch(error) {
+    // Never treat an explicit denial or mismatched identity as a successful login.
+    if (error instanceof AccountVerificationError) throw error
+    user = (await request('/api/auth/status',{session})).user
+  }
+  if (!user || user.id !== uid) throw new AccountVerificationError()
+  await currentSession(client, uid)
+  return user
+}
+class AccountVerificationError extends Error {
+  constructor(){super('Account verification failed. Sign in again.')}
 }
 export function validateFile(file) {
   if (!file || !file.size) throw new Error('Please select a non-empty file.')
