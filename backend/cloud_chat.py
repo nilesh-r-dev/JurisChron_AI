@@ -22,6 +22,7 @@ from backend import cloud_case_summary as case_summary
 from backend import cloud_knowledge as knowledge
 from backend import cloud_quality as quality
 from backend import cloud_case_preparation as preparation
+from backend import cloud_case_law as case_law
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -284,7 +285,7 @@ def image_answer(sources,question='',focus=None):
 def use_case_context(question, case_id):
     if not case_id:
         return False
-    if preparation.requested(question) or IMAGE_QUESTION.search(question) or case_summary.excerpt_question(question) or case_summary.who_question(question):
+    if case_law.requested(question) or preparation.requested(question) or IMAGE_QUESTION.search(question) or case_summary.excerpt_question(question) or case_summary.who_question(question):
         return True
     if case_summary.OVERVIEW.search(question) or case_summary.TIMELINE.search(question) or case_summary.question_dates(question):
         return True
@@ -400,12 +401,16 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         focus=case_summary.focus(payload.question,history)
         preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and (preparation.ROLE_ONLY.fullmatch(payload.question) or preparation.party.stated_reference(payload.question)))
         preparation_context=bool(s['case_id'] and preparation_request)
-        case_context=preparation_context or use_case_context(focus,s['case_id'])
+        law_request=not preparation_request and (case_law.requested(payload.question) or
+            (case_summary.is_followup(payload.question) and case_law.requested(focus)))
+        law_context=bool(s['case_id'] and law_request)
+        case_context=preparation_context or law_context or use_case_context(focus,s['case_id'])
+        law_rows=quality.owned_case_records(c,uid,s['case_id']) if law_context else []
         preparation_rows=preparation_inventory=None
         if preparation_context:
             preparation_rows=quality.owned_case_records(c,uid,s['case_id'])
             preparation_inventory=quality.coverage(c,uid,s['case_id'])
-        image_context=bool(not preparation_context and s['case_id'] and IMAGE_QUESTION.search(focus+' '+payload.question))
+        image_context=bool(not law_context and not preparation_context and s['case_id'] and IMAGE_QUESTION.search(focus+' '+payload.question))
         if image_context:case_context=True
         private_image_sources=image_sources(c,uid,s['case_id'],focus) if image_context else None
         if s['case_id'] and case_summary.is_followup(payload.question) and not history:
@@ -419,7 +424,7 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
             if prior and (prior.get('status')=='draft' or shared.is_legal(focus)):
                 query=focus+'\nFollow-up: '+payload.question
         retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
-        legal_general=not preparation_request and not case_context and shared.is_legal(retrieval_query)
+        legal_general=not law_request and not preparation_request and not case_context and shared.is_legal(retrieval_query)
         # Only the active topic determines follow-up privacy. A previous
         # private turn with no matches is still private.
         active_history=[]
@@ -436,7 +441,7 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
                        and shared.exact_ref(retrieval_query) is False and not shared.reference_topics(retrieval_query))
         public_sources=public_chat_sources(c,retrieval_query) if legal_general and not private_request else []
         learned=saved=None
-        if not preparation_request and not s['case_id'] and not ambiguous:
+        if not law_request and not preparation_request and not s['case_id'] and not ambiguous:
             # General legal questions should be explained from approved public
             # sources (or general model knowledge), never silently replaced
             # with a private PDF excerpt. Deliberately taught exact lessons
@@ -454,14 +459,19 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
     elif preparation_request:
         preparation_answer='Select your case in Case context (or create a case and upload your documents). I can review your case evidence, disputes, weaknesses and missing documents privately. Tell me which party you represent.'
         sources=[]
+    elif law_context:
+        law_answer,sources=case_law.answer(quality.stitch_overlapping_rows(list(quality.unique_rows(law_rows))))
+    elif law_request:
+        law_answer='Which case, document or situation do you mean? Select the document in Case context, or describe the legal issue in this general conversation.'
+        sources=[]
     else:
         sources=private_image_sources if image_context else (retrieve(token,s['case_id'],payload.question,history,identity=identity) if case_context else (learned['sources'] if learned else public_sources))
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
+    want_hosted=(not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -484,6 +494,8 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         mode='offline' if payload.use_ollama and not ai_available() else 'retrieved'
         if preparation_request:
             status,answer=('retrieved' if sources else 'not_found'),preparation_answer
+        elif law_request:
+            status,answer=('retrieved' if sources else 'not_found'),law_answer
         elif ambiguous:
             status,answer='not_found','Which Act do you mean? Please include the Act name and section number, for example IPC Section 202 or BNS Section 202.'
         elif learned:
