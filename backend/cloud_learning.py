@@ -24,6 +24,9 @@ from backend.cloud_retrieval import extract_bounded, SLOT
 router=APIRouter(prefix='/api/learning')
 MAX_BYTES=4*1024*1024
 MAX_ITEMS=500
+# The private Studio budget must match the library endpoint. Public law and
+# judgment imports also have studio_metadata, but belong to the public index.
+STUDIO_ITEMS_SQL="studio_metadata->>'kind' IN ('document','lesson')"
 MAX_DB=300*1024**2
 LOCK=536198249
 MEDIA={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -88,7 +91,7 @@ def get_item(c,uid,kind,ident,lock=False):
     return row
 
 def capacity(c,uid):
-    c.execute("SELECT count(*) AS n FROM jc_cloud.knowledge_sources WHERE created_by=%s AND studio_metadata IS NOT NULL",(uid,))
+    c.execute(f"SELECT count(*) AS n FROM jc_cloud.knowledge_sources WHERE created_by=%s AND {STUDIO_ITEMS_SQL}",(uid,))
     if c.fetchone()['n']>=MAX_ITEMS:raise HTTPException(409,'Learning Studio item limit reached.')
     c.execute('SELECT pg_database_size(current_database()) AS n')
     if c.fetchone()['n']>=MAX_DB:raise HTTPException(409,'Cloud database storage limit reached.')
@@ -122,8 +125,8 @@ def health(identity=Depends(verified_identity)):
 @router.get('/library')
 def library(identity=Depends(verified_identity)):
     with owner_db(identity) as c:
-        c.execute("""SELECT id,status,studio_metadata FROM jc_cloud.knowledge_sources
-            WHERE created_by=%s AND studio_metadata->>'kind' IN ('document','lesson')
+        c.execute(f"""SELECT id,status,studio_metadata FROM jc_cloud.knowledge_sources
+            WHERE created_by=%s AND {STUDIO_ITEMS_SQL}
             ORDER BY created_at DESC,id LIMIT %s""",(identity[1],MAX_ITEMS))
         docs,lessons=[],[]
         for r in c.fetchall():

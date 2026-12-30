@@ -36,6 +36,8 @@ export async function request(path, { session, method = 'GET', json, file, downl
         ['Conversation changed; refresh and try again', 'This conversation changed. Reopen it to see the latest answer.'],
         ['Request identifier already used', 'This question no longer matches the saved request. Please send it as a new question.'],
         ['Document quota reached', 'Document limit reached. Use an existing document or remove a document you no longer need.'],
+        ['Learning Studio item limit reached.', 'Learning Studio has reached its limit of 500 private documents and teaching entries.'],
+        ['Cloud database storage limit reached.', 'The database has reached its storage safety limit. Review database usage before uploading again.'],
         ['Case quota reached', 'Case limit reached. Select an existing case or contact the workspace owner.'],
         ['Storage rejected the file or it already exists', 'The file could not be stored. Retry the upload or use the existing document.'],
         ['Existing stored file does not match the upload', 'An existing stored file does not match this upload. Please retry with the correct file.'],

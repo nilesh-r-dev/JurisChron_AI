@@ -78,7 +78,7 @@ export default function LearningStudio({cloudApi}={}){
           if(r.warnings?.length)warnings.push(file.name+': '+r.warnings.join(' '));
         }catch(err){
           failed.push(file);
-          messages.push(file.name+': '+(err.message==='Failed to fetch'
+          messages.push(file.name+': '+uiMessage(err.message==='Failed to fetch'
             ?'Connection lost. Keep both local servers running and retry.'
             :err.message));
         }

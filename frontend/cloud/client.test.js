@@ -158,3 +158,16 @@ test('gateway failures are retryable; chat limits and authentication are not; no
   await assert.rejects(request('/api/member/chat/sessions'),e=>!e.retryable&&/Daily question limit/.test(e.message))
  }finally{globalThis.fetch=old}
 })
+
+test('Learning Studio quota conflicts identify private entry or database storage limit',async()=>{
+ const old=globalThis.fetch
+ try{
+  for(const [detail,expected] of [
+   ['Learning Studio item limit reached.',/500 private documents and teaching entries/],
+   ['Cloud database storage limit reached.',/database has reached its storage safety limit/],
+  ]){
+   globalThis.fetch=async()=>Response.json({detail},{status:409})
+   await assert.rejects(request('/api/learning/documents?filename=fixture.txt',{method:'POST',file:new Blob(['fixture'])}),error=>error.status===409&&expected.test(error.message))
+  }
+ }finally{globalThis.fetch=old}
+})
