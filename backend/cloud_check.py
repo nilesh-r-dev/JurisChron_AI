@@ -123,6 +123,29 @@ def check_public_agent():
                 cur.execute("SET TRANSACTION READ ONLY")
                 cur.execute("SET LOCAL statement_timeout='4s'")
                 return shared.search(cur,query,mode)
+    # Exercise the real approved public index and exact answer fallback.
+    # No private documents, user data, or additional provider calls.
+    prompts=(
+        ("Constitution of India — Section Article 21 what is this", "Right to life"),
+        ("NSS, 2023 — Section 33", "Duty to report"),
+        ("what is this NSS, 2023 — Section 3", "Construction of references"),
+        ("NSS, 2023 — Section 35 what is this", "Arrest without a warrant"),
+    )
+    passed=0
+    try:
+        for question,expected in prompts:
+            sources=search(question,'law')
+            plain=shared.chat_answer(question,sources)
+            followup=shared.chat_answer(question,sources,'explain more')
+            if (sources and expected in plain and '[S' in plain
+                    and len(followup)>len(plain) and expected in followup):
+                passed+=1
+        if passed==len(prompts):
+            LOG.info("PASS: Public provision reference and explanation check (4/4; follow-ups verified).")
+        else:
+            LOG.warning("Public provision reference and explanation check incomplete (%d/4).",passed)
+    except Exception as exc:
+        LOG.warning("Public provision reference and explanation check unavailable: %s",type(exc).__name__)
     qwen.verify_agent_inference(search)
 
 

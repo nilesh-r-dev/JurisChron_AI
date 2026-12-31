@@ -112,15 +112,15 @@ def session(c,uid,sid,for_update=False):
     if not row:raise HTTPException(404,'Conversation not found')
     return row
 
-def previous(c,uid,sid,limit=4):
+def previous(c,uid,sid,limit=8):
     c.execute("""SELECT question,answer,status,seq,sources FROM jc_cloud.turns
     WHERE owner_id=%s AND session_id=%s AND status NOT LIKE 'running:%%' AND status<>'queued'
     ORDER BY seq DESC LIMIT %s""",(uid,sid,limit))
     return list(reversed(c.fetchall()))
 
-def fallback(question,sources,mode):
+def fallback(question,sources,mode,followup=None):
     if sources and all(x.get('source_kind') in ('public_law','public_judgment') for x in sources):
-        return shared.chat_answer(question,sources)
+        return shared.chat_answer(question,sources,followup)
     if sources:
         return case_summary.summarize(question,sources)
     if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',question,re.I):
@@ -360,15 +360,17 @@ def public_chat_sources(c,question,mode='all'):
                 if len(out)==8:return out
     return out
 
-def hosted_checked_answer(answer,sources,question,legal_general):
+def hosted_checked_answer(answer,sources,question,legal_general,followup=None):
     """Allow unsourced general education, never pretend an unmatched passage is a citation."""
     answer=shared.clean_generated(answer).replace('General information (not verified against the library)',GENERAL_INFORMATION_HEADING)
+    if shared.reference_note(question,sources) and not re.search(r'\[S\d+\]',answer):
+        return 'retrieved',fallback(question,sources,'failed',followup),sources
     if sources and answer.strip() and len(answer)<=10000 and not re.search(r'\[S\d+\]',answer):
         # Only accept a wholly ungrounded answer when the model explicitly
         # labels it. Drop unrelated retrieved excerpts from the displayed turn.
         if GENERAL_INFORMATION_HEADING.casefold() in answer.casefold():
             return 'draft',answer.strip(),[]
-    status,text=checked_answer(answer,sources,question,False)
+    status,text=checked_answer(answer,sources,question,False,followup)
     if status=='draft' and legal_general and not sources and GENERAL_INFORMATION_HEADING.casefold() not in text.casefold():
         text='**'+GENERAL_INFORMATION_HEADING+'**\n\n'+text
     if status=='draft' and sources and legal_general:
@@ -378,7 +380,7 @@ def hosted_checked_answer(answer,sources,question,legal_general):
         note=shared.repeal_notice(question,sources)
         if note and not re.search(r'\b(?:repeal(?:ed|s)?|savings|replaced)\b',text,re.I):
             text+='\n\n**Legal status:** '+note
-    return status,text,sources
+    return status,shared.with_reference_note(question,sources,text) if legal_general else text,sources
 
 def existing_request(c,uid,sid,payload):
     if payload.request_id is None:return None
@@ -510,7 +512,8 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         elif want_model: status,answer='queued',''
         else:
             status='retrieved' if sources else ('ok' if re.fullmatch(r'(hi+|hello|hey|hii+|good morning|good evening)[!. ]*',payload.question,re.I) else 'unavailable')
-            answer=fallback(payload.question,sources,mode)
+            answer=fallback(retrieval_query if legal_general else payload.question,sources,mode,
+                            payload.question if legal_general and retrieval_query!=payload.question else None)
             if case_context:
                 status='retrieved' if sources else ('ok' if case_summary.excerpt_question(focus) else 'not_found')
                 answer=image_answer(sources,payload.question,focus) if image_context else agent.private_answer(payload.question,sources,focus)
@@ -540,6 +543,8 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
 
 def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,retrieval_query,legal_general):
     final_sources=sources
+    followup=model_question.split("\nFollow-up: ",1)[1] if legal_general and "\nFollow-up: " in model_question else None
+    if legal_general:model_question=shared.normalize_reference_query(model_question)
     started=time.monotonic()
     planner_error=None
     if legal_general:
@@ -566,25 +571,26 @@ def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,re
     try:
         if planner_error:raise planner_error
         text=qwen.generate(model_question,sources,[],False,False)
-        status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
+        status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general,followup)
         # A successful, fast model response with invalid citations can trigger
         # one corrective generation. Do not add latency to good answers, and
         # never keep a failed repair or repeat a provider failure.
         primary_gap=legal_general and status=='draft' and bool(final_sources) and agent.primary_citation_missing(retrieval_query,answer,final_sources)
-        needs_repair=legal_general and bool(sources) and all(agent.approved(x) for x in sources) and (primary_gap or (status=='retrieved' and not shared.omission_notice(retrieval_query,sources)))
+        needs_repair=legal_general and bool(sources) and all(agent.approved(x) for x in sources) and (primary_gap or (status=='retrieved' and not shared.omission_notice(retrieval_query,sources) and not shared.plain_provision(retrieval_query,sources,followup)))
         if needs_repair:
             if primary_gap:
-                status,answer,final_sources='retrieved',fallback(retrieval_query,sources,'failed'),sources
+                status,answer,final_sources='retrieved',fallback(retrieval_query,sources,'failed',followup),sources
             if time.monotonic()-started<22:
                 try:
                     revised=qwen.repair_grounded_answer(model_question,sources)
-                    checked,body,evidence=hosted_checked_answer(revised,sources,retrieval_query,legal_general)
+                    checked,body,evidence=hosted_checked_answer(revised,sources,retrieval_query,legal_general,followup)
                     if checked=='draft' and evidence and not agent.primary_citation_missing(retrieval_query,body,evidence):
                         status,answer,final_sources=checked,body,evidence
                 except Exception as exc:
                     LOG.warning('Optional grounding repair unavailable: %s',type(exc).__name__)
     except qwen.HostedError as exc:
-        status,answer=checked_answer('',sources,retrieval_query,True)
+        LOG.warning('Hosted answer fallback: %s',exc.kind)
+        status,answer=checked_answer('',sources,retrieval_query,True,followup)
         if not sources:
             if exc.kind=='rate_limited':
                 answer='AI usage limit reached. Please try again later.'
@@ -594,7 +600,7 @@ def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,re
                 answer='AI service could not connect. Please try again shortly.'
     except Exception as exc:
         LOG.warning('Hosted answer generation failed: %s',type(exc).__name__)
-        status,answer=checked_answer('',sources,retrieval_query,True)
+        status,answer=checked_answer('',sources,retrieval_query,True,followup)
     with db(identity) as c:
         c.execute("UPDATE jc_cloud.turns SET status=%s,answer=%s,sources=%s::jsonb "
             "WHERE owner_id=%s AND session_id=%s AND id=%s AND status=%s "
@@ -673,14 +679,14 @@ def claim():
     return clean_response({'job':{'turn_id':str(job['id']),'lease':lease,'question':job['question'],'case_context':bool(job['case_id'] and any(x.get('source_kind','private_case')=='private_case' for x in job['sources'])),
       'sources':[{'ref':f'S{i+1}','content':x['content'],'source_kind':x.get('source_kind','private_case'),'title':x.get('filename',''),'locator':x.get('source_reference','')} for i,x in enumerate(job['sources'])],'history':history if not job['case_id'] or any(x.get('source_kind','private_case')=='private_case' for x in job['sources']) else []}})
 
-def checked_answer(answer,sources,question,failed):
+def checked_answer(answer,sources,question,failed,followup=None):
     answer=shared.clean_generated(answer)
     if failed or not answer.strip() or len(answer)>10000:
-        return ('retrieved' if sources else 'unavailable',fallback(question,sources,'failed'))
+        return ('retrieved' if sources else 'unavailable',fallback(question,sources,'failed',followup))
     if sources:
         refs=re.findall(r'\[S(\d+)\]',answer)
         if not refs or any(len(n)>3 or not 1<=int(n)<=len(sources) for n in refs) or not shared.acceptable_explanation(answer,sources,question):
-            return 'retrieved',fallback(question,sources,'failed')
+            return 'retrieved',fallback(question,sources,'failed',followup)
         return 'draft',answer.strip()
     # Never display synthetic legal sources in general conversation.
     if re.search(r'\[S\d+\]',answer):return 'unavailable',fallback(question,[],'failed')

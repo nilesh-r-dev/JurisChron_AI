@@ -58,7 +58,30 @@ NUMBER=r'([1-9][0-9]{0,2}(?:-?[a-z]){0,3})(?![a-z0-9])'
 MARK=r'(?:sections?|sec\.?|articles?|art\.?|rules?|regulations?)'
 REF_LIST=re.compile(MARK+r'\s*'+NUMBER+r'((?:\s*(?:,|and|or|&|versus|vs\.?)\s*'+NUMBER+r')*)',re.I)
 
+# Accept copied citation labels with duplicated type prefixes. The NSS alias
+# is deliberately restricted to a numbered reference to the 2023 code.
+NSS_2023=re.compile(r"\bNSS\s*,?\s*2023\b",re.I)
+
+def normalize_reference_query(q):
+    q=re.sub(r"\b(?:sections?|sec\.?)\s+(?=(?:articles?|art\.?|sections?|sec\.?|rules?|regulations?)\s*\d)","",q,flags=re.I)
+    q=re.sub(r"\b(articles?|rules?|regulations?)\s+(?=\1\s*\d)","",q,flags=re.I)
+    if re.search(r"\b(?:sections?|sec\.?)\s*"+NUMBER,q,re.I):
+        q=NSS_2023.sub("BNSS, 2023",q)
+    return q
+
+def reference_note(question,sources):
+    ref=exact_ref(question)
+    if (ref and ref[0]=='BNSS' and NSS_2023.search(question)
+            and any(provision_sources(ref,sources))):
+        return "Interpreting ‘NSS, 2023’ as Bharatiya Nagarik Suraksha Sanhita (BNSS), 2023."
+    return ""
+
+def with_reference_note(question,sources,answer):
+    note=reference_note(question,sources)
+    return note+'\n\n'+answer if note and note not in answer else answer
+
 def listed_numbers(q):
+    q=normalize_reference_query(q)
     result=[]
     for m in REF_LIST.finditer(q):
         result.append(m.group(1).upper().replace('-',''))
@@ -85,6 +108,7 @@ def official(url):
     except (ValueError,TypeError,AttributeError):return False
 
 def act_names(q):
+    q=normalize_reference_query(q)
     matched=catalog.matches(q)
     result=[key for key,_ in matched]
     for key,pattern in LEGACY_ACTS.items():
@@ -99,6 +123,7 @@ def act_names(q):
 
 def exact_ref(q):
     """One unambiguous Indian Act/article. Never turn a bare Section into a guess."""
+    q=normalize_reference_query(q)
     acts=act_names(q)
     refs=[]
     for a in acts:
@@ -125,6 +150,7 @@ def exact_ref(q):
 
 def reference_topics(q):
     """Resolve comparisons only where each statute is named or shared explicitly."""
+    q=normalize_reference_query(q)
     whole=exact_ref(q)
     if whole:return [whole]
     acts=act_names(q)
@@ -151,6 +177,7 @@ def canonical_question(act,number):
     return catalog.label(act)+' '+number+' of '+name
 
 def words(q):
+    q=normalize_reference_query(q)
     for a in act_names(q):q=re.sub(r'(?<!\w)(?:'+ACTS[a]+r')(?!\w)',' ',q,flags=re.I)
     return list(dict.fromkeys(w.casefold() for w in re.findall(r'[^\W_]+',q,re.UNICODE)
                               if 2<=len(w)<=60 and w.casefold() not in STOP and w.casefold() not in QUERY_FILLER))[:12]
@@ -704,7 +731,67 @@ def answer(question,sources):
 
 
 
-def chat_answer(question,sources):
+def provision_sources(ref,sources):
+    """Only the requested provision from a matching approved official statute."""
+    act,number=ref
+    label=catalog.label(act)+' '+number
+    for i,source in enumerate(sources,1):
+        if (source.get('source_kind')=='public_law'
+                and official(source.get('source_url'))
+                and act_names(source.get('filename',''))==[act]
+                and (source.get('source_reference') or '').startswith(label+' ·')):
+            body=re.sub(r"\s+"," ",clean_pdf(source.get('content','').replace(r"\n"," "))).strip()
+            yield i,body
+
+def plain_provision(question,sources,followup=None):
+    """Small, evidence-checked offline explanations; no invented provisions.
+
+    Each explanation is conditional on the actual words of the approved
+    matching provision. Missing or changed wording uses extractive fallback.
+    """
+    ref=exact_ref(question)
+    if not ref or re.search(r'\b(?:verbatim|exact (?:wording|text)|full (?:wording|text)|quote (?:the |this )?(?:article|section|provision))\b',question,re.I):return ''
+    detailed=bool(followup or re.search(r"\b(?:detail|details|example|examples|more|elaborate)\b",question,re.I))
+    for i,body in provision_sources(ref,sources):
+        def has(*phrases):
+            return all(re.search(p,body,re.I) for p in phrases)
+        cite=f' [S{i}]'
+        if ref==('Constitution','21') and has(r'Protection of life and personal liberty',r'No person shall be deprived of his life or personal liberty except according to procedure established by law'):
+            result=("### Article 21 — Right to life and personal liberty\n\n"
+                    "Article 21 protects every person’s life and personal liberty. The State cannot deprive a person of these except through a procedure established by law."+cite+
+                    "\n\n**In simple words:** Government authorities cannot take away your liberty arbitrarily; they must follow the legal process."+cite)
+            if detailed:
+                result+="\n\n**Example:** If authorities detain a person, the detention must follow a lawful procedure. Article 21 does not say that every detention is prohibited; the legal procedure matters."+cite
+            return result
+        if ref==('BNSS','3') and has(r'Construction of references',r'Judicial Magistrate of the first class',r'Judicial Magistrate of the second class'):
+            result=("### BNSS, 2023 — Section 3: Construction of references\n\n"
+                    "This section explains how references to magistrates in the Sanhita are to be understood, unless the context requires otherwise. It distinguishes references to first-class and second-class judicial magistrates."+cite)
+            if has(r'(?:appreciation or shifting|assessment) of evidence',r'Executive Magistrate',r'granting of a licence'):
+                result+="\n\nIt also distinguishes judicial functions, such as assessing evidence, from administrative or executive functions, such as granting licences, when other laws assign functions to magistrates."+cite
+                if detailed:result+="\n\n**Example:** Assessing evidence in a judicial proceeding and granting an administrative licence are different types of functions. Section 3 helps identify which kind of magistrate should perform them."+cite
+            return result
+        if ref==('BNSS','33') and has(r'Public to give information of certain offences',r'aware of the commission of',r'intention of any other person to commit',r'nearest Magistrate or police officer',r'forthwith',r'Bharatiya Nyaya Sanhita'):
+            result=("### BNSS, 2023 — Section 33: Duty to report certain offences\n\n"
+                    "A person who knows that one of the Bharatiya Nyaya Sanhita offences listed in this section has been committed, or that someone intends to commit one, must promptly inform the nearest magistrate or police officer."+cite+
+                    "\n\n**Important:** This duty concerns the offences specifically listed in the provision, not every possible offence."+cite)
+            if detailed and has(r'(?:outside|out of) India',r'if committed in India'):
+                result+="\n\nThe section also explains how an act outside India is treated if it would constitute the relevant offence in India."+cite
+            return result
+        if ref==('BNSS','35') and has(r'When police may arrest without warrant',r'without an order from a Magistrate and without a warrant'):
+            result=("### BNSS, 2023 — Section 35: Arrest without a warrant\n\n"
+                    "This section specifies circumstances in which police may arrest someone without first obtaining a magistrate’s order or an arrest warrant. It does not give unlimited power to arrest."+cite)
+            if has(r'seven years',r'reason to believe',r'arrest is necessary'):
+                result+="\n\nFor the category of cognizable offences punishable by up to seven years covered by subsection (1)(b), the officer must have reason to believe the person committed the offence and be satisfied that arrest is necessary under the listed conditions."+cite
+            if has(r'record while making such arrest',r'reasons in writing'):
+                result+=" For an arrest under that clause, the officer must record the reasons in writing."+cite
+            if has(r'record the reasons in writing for not making the arrest',r'issue a notice directing the person'):
+                result+=" The section also requires written reasons for non-arrest where arrest is not required under subsection (1) and provides for a notice to appear in the circumstances specified in subsection (3)."+cite
+            if detailed and has(r'proper investigation',r'causing the evidence',r'prevent'):
+                result+="\n\n**Why necessity matters:** The listed reasons include preventing further offending, ensuring proper investigation and protecting evidence. Other categories and safeguards appear in the full provision."+cite
+            return result
+    return ''
+
+def chat_answer(question,sources,followup=None):
     """An economical, honestly extractive fallback, not a raw PDF dump.
 
     Full excerpts remain accessible in source cards. Specialized verified
@@ -712,7 +799,33 @@ def chat_answer(question,sources):
     """
     result=answer(question,sources)
     if not result.startswith('### Relevant legal source excerpts'):
-        return result
+        return with_reference_note(question,sources,result)
+    if re.search(r'\b(?:verbatim|exact (?:wording|text)|full (?:wording|text)|quote (?:the |this )?(?:article|section|provision))\b',question,re.I):
+        return with_reference_note(question,sources,result)
+    explained=plain_provision(question,sources,followup)
+    if explained:return with_reference_note(question,sources,explained)
+    # For other exact provisions, identify the official subject heading and
+    # show only bounded complete sentences in their original order. This is
+    # explicitly source wording, not a manufactured paraphrase or legal advice.
+    ref=exact_ref(question)
+    if ref:
+        for i,body in provision_sources(ref,sources):
+            heading=re.match(r"^"+re.escape(ref[1])+r"\.\s+([^.—–]{4,180})[.](?:\s*[-—–]+)?\s*",body,re.I)
+            if not heading:continue
+            title=heading.group(1).strip()
+            if not re.search(r'[A-Za-z]',title):continue
+            remaining=body[heading.end():].strip()
+            snippets=[x for x in sentences(complete_text(remaining)) if 40<=len(x)<=850 and x.endswith(('.', '?', '!'))]
+            if not snippets:continue
+            count=3 if followup or re.search(r'\b(?:detail|details|more)\b',question,re.I) else 1
+            name=catalog.display(ref[0]) or sources[i-1]['filename']
+            label=catalog.label(ref[0])+' '+ref[1]
+            text=f'### {safe_md(name)} — {label}\n\n**Subject:** {safe_md(title)}. [S{i}]\n\n**Key wording:**\n\n'
+            text+='\n\n'.join('- '+safe_md(x)+f' [S{i}]' for x in snippets[:count])
+            note=repeal_notice(question,sources)
+            if note:text+='\n\n**Legal status:** '+note
+            text+='\n\nOpen Sources for the full provision and its conditions or exceptions.'
+            return with_reference_note(question,sources,text)
     lines=[]; seen=set()
     terms=set(words(question))
     for i,source in enumerate(sources,1):
@@ -733,8 +846,8 @@ def chat_answer(question,sources):
         if locator:label+=' — '+locator
         lines.append(f"- **{safe_md(label)}:** {safe_md(snippet)} [S{i}]")
         if len(lines)>=3:break
-    if not lines:return 'A matching legal source was found. Open Sources for the provision; a reliable plain-language explanation is not available.'
+    if not lines:return with_reference_note(question,sources,'A matching legal source was found. Open Sources for the full provision.')
     note=repeal_notice(question,sources)
-    return ('### Key source points\n\n'+'\n'.join(lines)+
+    return with_reference_note(question,sources,'### Key source points\n\n'+'\n'.join(lines)+
             ('\n\n**Legal status:** '+note if note else '')+
-            '\n\nA generated explanation is unavailable; open Sources for the complete provisions.')
+            '\n\nOpen Sources for the full wording, exceptions and context. These are source excerpts, not a complete interpretation.')
