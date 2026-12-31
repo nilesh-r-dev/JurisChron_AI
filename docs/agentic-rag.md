@@ -7,7 +7,11 @@ model autonomous database or network access.
 
 1. Resolve the conversation focus and decompose independent questions (up to
    four). Use exact statute identity, article/section and approved judgment
-   retrieval before general lexical ranking.
+   retrieval before general lexical ranking. Broad search first materializes
+   full-text-index matches, then joins owner-approved sources; judgment-title
+   matching is kept separate. The broader stemming fallback checks only the
+   top 240 lexical candidates, which bounds work at the cost of possibly
+   omitting lower-ranked passages.
 2. Observe the retrieved public evidence. For a complex or weakly covered
    broad legal topic, construct a small menu of legal-library search actions.
    Exact, ambiguous, and named judgment/provision requests do not loosen the

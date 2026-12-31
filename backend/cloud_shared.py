@@ -401,8 +401,19 @@ def search(c,question,mode='all'):
         if not terms:return []
         # AND first: no arbitrary single-word matches to a multi-word question.
         # Search page text and named judgments (titles can be absent from later pages).
-        sql+=" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%')) AND (k.search_vector @@ plainto_tsquery('simple',%s) OR (s.source_type='judgment' AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)))"
-        params=[' '.join(terms),' '.join(terms)]
+        # Separate the indexed chunk match from the judgment-title match.
+        # The old cross-table OR forced a nested scan over virtually every
+        # statute passage. Materialize matching keys, then apply the same
+        # owner-approved public source filter before any content is returned.
+        joined=' '.join(terms)
+        cte="WITH matching_chunks AS MATERIALIZED (SELECT source_id,chunk_no FROM jc_cloud.knowledge_chunks WHERE search_vector @@ plainto_tsquery('simple',%s)"
+        params=[joined]
+        if mode!='law':
+            cte+=" UNION SELECT k.source_id,k.chunk_no FROM jc_cloud.knowledge_sources s JOIN jc_cloud.knowledge_chunks k ON k.source_id=s.id WHERE "+PUBLIC_WHERE+" AND s.source_type='judgment' AND to_tsvector('simple',s.title) @@ plainto_tsquery('simple',%s)"
+            params.append(joined)
+        cte+=") "
+        sql=cte+sql.replace("FROM jc_cloud.knowledge_chunks k JOIN", "FROM matching_chunks m JOIN jc_cloud.knowledge_chunks k ON k.source_id=m.source_id AND k.chunk_no=m.chunk_no JOIN",1)
+        sql+=" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))" 
         if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
         elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
         acts=act_names(question)
@@ -463,25 +474,29 @@ def search(c,question,mode='all'):
     # nothing. Require at least two terms and a majority of meaningful terms;
     # never invent a match to a missing exact Act/section.
     if not rows and not ref and not mapped and not overview and len(terms)>=2:
-        # The indexed OR prefilter limits work; the per-term count prevents
-        # generic one-word matches. English stemming is restricted to these
-        # already-matching candidates.
+        # Narrow to the strongest indexed lexical candidates before costly
+        # English normalization. Compute the stem vector and coverage only
+        # once per candidate. The bounded fallback may omit weak matches;
+        # never claim absence of a legal rule from a missing search result.
         joined=' OR '.join(terms)
         threshold=max(2,(len(terms)*2+2)//3)
-        sql=SELECT+PUBLIC_WHERE+""" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))
-          AND k.search_vector @@ websearch_to_tsquery('simple',%s)
-          AND (SELECT count(*) FROM unnest(%s::text[]) AS q(term)
-               WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term)
-                 AND numnode(plainto_tsquery('english',q.term))>0) >= %s"""
-        params=[joined,terms,threshold]
+        select=SELECT.replace("k.content\n FROM","k.content,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) AS lexical_rank\n FROM",1)
+        select=select.replace("FROM jc_cloud.knowledge_chunks k JOIN","FROM matching_chunks m JOIN jc_cloud.knowledge_chunks k ON k.source_id=m.source_id AND k.chunk_no=m.chunk_no JOIN",1)
+        sql="WITH matching_chunks AS MATERIALIZED (SELECT source_id,chunk_no FROM jc_cloud.knowledge_chunks WHERE search_vector @@ websearch_to_tsquery('simple',%s)), candidates AS MATERIALIZED ("+select+PUBLIC_WHERE+""" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))"""
+        params=[joined,joined]
         if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
         elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
         acts=act_names(question)
         if acts and mode!='judgment':
             sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
             params.append([a.lower()+'.pdf' for a in acts])
-        sql+=" ORDER BY (SELECT count(*) FROM unnest(%s::text[]) q(term) WHERE to_tsvector('english',k.content || ' ' || s.title) @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) DESC,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) DESC,s.id,k.chunk_no LIMIT 24"
-        params.extend([terms,joined])
+        sql+=""" ORDER BY lexical_rank DESC,s.id,k.chunk_no LIMIT 240),
+            normalized AS MATERIALIZED (SELECT candidates.*,to_tsvector('english',content || ' ' || filename) AS stem_vector FROM candidates),
+            scored AS MATERIALIZED (SELECT normalized.*,(SELECT count(*) FROM unnest(%s::text[]) AS q(term)
+              WHERE stem_vector @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) AS coverage FROM normalized)
+            SELECT source_id,filename,source_url,source_type,edition_date,catalogue_repealed,chunk_no,source_reference,content
+            FROM scored WHERE coverage >= %s ORDER BY coverage DESC,lexical_rank DESC,source_id,chunk_no LIMIT 24"""
+        params.extend([terms,threshold])
         c.execute(sql,tuple(params))
         rows=c.fetchall()
     # Re-rank the broad lexical candidate set using proximity/coverage,

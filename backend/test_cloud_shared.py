@@ -53,6 +53,24 @@ class SharedTests(unittest.TestCase):
         c=Cursor()
         shared.search(c,'cheque dishonour','judgment')
         self.assertIn('judgment',c.calls[0][1])
+    def test_broad_search_uses_index_first_and_bounded_fallback(self):
+        for mode in ('law','judgment','all'):
+            c=Cursor()
+            shared.search(c,'Explain contract damages in detail',mode)
+            first,second=c.calls
+            self.assertIn('matching_chunks AS MATERIALIZED',first[0])
+            self.assertIn("search_vector @@ plainto_tsquery",first[0])
+            self.assertEqual('UNION SELECT' in first[0],mode!='law')
+            self.assertIn('LIMIT 240',second[0])
+            self.assertIn('normalized AS MATERIALIZED',second[0])
+            self.assertIn('coverage >= %s',second[0])
+            for sql,params in c.calls:
+                self.assertIn("s.status='published'",sql)
+                self.assertIn("studio_metadata->>'kind'='public_index'",sql)
+                self.assertIn('workspace_admins',sql)
+                self.assertNotIn('document_chunks',sql)
+                self.assertEqual(sql.replace('%%','').count('%s'),len(params))
+
     def test_followup(self):
         self.assertIn('Article 191',shared.question_context('explain in simple way',[{'question':'What is Article 191?'}]))
     def test_new_general_question_does_not_reuse_legal_topic(self):
@@ -106,7 +124,7 @@ class SharedTests(unittest.TestCase):
         self.assertIn("s.studio_metadata->>'kind'='public_index'",statement)
         self.assertIn('workspace_admins',statement)
         self.assertIn("numnode",statement)
-        self.assertEqual(args[2],3)
+        self.assertEqual(args[-1],3)
         c=Cursor();shared.search(c,'Article 999')
         self.assertEqual(len(c.calls),2)
         self.assertIn('k.content ~*',c.calls[-1][0])
