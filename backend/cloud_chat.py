@@ -23,6 +23,7 @@ from backend import cloud_knowledge as knowledge
 from backend import cloud_quality as quality
 from backend import cloud_case_preparation as preparation
 from backend import cloud_case_law as case_law
+from backend import cloud_agent as agent
 
 router=APIRouter(prefix="/api/member")
 worker_router=APIRouter(prefix="/api/ollama-worker")
@@ -138,7 +139,7 @@ def retrieve(token,case_id,question,history,identity=None):
         with db(identity) as c:
             rows=quality.owned_case_records(c,identity[1],case_id)
         broad=bool(case_summary.TIMELINE.search(question) or case_summary.TIMELINE.search(focus))
-        return quality.select_sources(rows,focus,overview=broad)
+        return agent.private_sources(rows,focus,overview=broad)
     # Compatibility path for callers of the earlier authenticated RPC.
     dates=case_summary.question_dates(focus) or case_summary.question_dates(question)
     broad=not case_summary.excerpt_question(focus) and bool(case_summary.OVERVIEW.search(focus) or case_summary.TIMELINE.search(focus) or case_summary.TIMELINE.search(question))
@@ -326,8 +327,7 @@ GENERAL_INFORMATION_HEADING=qwen.GENERAL_INFORMATION_HEADING
 
 def chat_topics(question):
     """Bound retrieval of independently asked topics. Ordinary prompts stay intact."""
-    parts=re.split(r'(?<=\?)\s+|(?:\n+\s*|;\s*|\s+and\s+)(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
-    return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:4] or [question]
+    return agent.split_topics(question)
 
 PRIVATE_KNOWLEDGE_REQUEST=re.compile(
     r"\b(?:learning studio|my (?:saved )?(?:knowledge|notes|lessons|files|documents|pdfs?)|"
@@ -513,7 +513,7 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
             answer=fallback(payload.question,sources,mode)
             if case_context:
                 status='retrieved' if sources else ('ok' if case_summary.excerpt_question(focus) else 'not_found')
-                answer=image_answer(sources,payload.question,focus) if image_context else case_summary.summarize(payload.question,sources,focus)
+                answer=image_answer(sources,payload.question,focus) if image_context else agent.private_answer(payload.question,sources,focus)
             if not sources and legal_general:
                 status,answer='not_found',shared.answer(retrieval_query,[])
             elif not sources and not case_context and status!='ok':
@@ -540,9 +540,40 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
 
 def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,retrieval_query,legal_general):
     final_sources=sources
+    started=time.monotonic()
+    if legal_general:
+        # This path is scheduled only for a general chat with public sources.
+        # Revalidate the session for any additional database tools; never let
+        # the model supply SQL, arbitrary queries, URLs or private context.
+        def search_public(query,mode):
+            with db(identity) as c:
+                active=session(c,uid,sid)
+                if active['case_id']:return []
+                return shared.search(c,query,mode)
+        try:
+            sources=agent.refine_public(retrieval_query,sources,qwen.choose_research_actions,search_public)
+            final_sources=sources
+        except Exception as exc:
+            LOG.warning('Optional research step unavailable: %s',type(exc).__name__)
     try:
         text=qwen.generate(model_question,sources,[],False,False)
         status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
+        # A successful, fast model response with invalid citations can trigger
+        # one corrective generation. Do not add latency to good answers, and
+        # never keep a failed repair or repeat a provider failure.
+        primary_gap=legal_general and status=='draft' and bool(final_sources) and agent.primary_citation_missing(retrieval_query,answer,final_sources)
+        needs_repair=legal_general and bool(sources) and all(agent.approved(x) for x in sources) and (primary_gap or (status=='retrieved' and not shared.omission_notice(retrieval_query,sources)))
+        if needs_repair:
+            if primary_gap:
+                status,answer,final_sources='retrieved',fallback(retrieval_query,sources,'failed'),sources
+            if time.monotonic()-started<22:
+                try:
+                    revised=qwen.repair_grounded_answer(model_question,sources)
+                    checked,body,evidence=hosted_checked_answer(revised,sources,retrieval_query,legal_general)
+                    if checked=='draft' and evidence and not agent.primary_citation_missing(retrieval_query,body,evidence):
+                        status,answer,final_sources=checked,body,evidence
+                except Exception as exc:
+                    LOG.warning('Optional grounding repair unavailable: %s',type(exc).__name__)
     except qwen.HostedError as exc:
         status,answer=checked_answer('',sources,retrieval_query,True)
         if not sources:
