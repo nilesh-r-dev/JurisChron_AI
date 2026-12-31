@@ -15,21 +15,31 @@ model autonomous database or network access.
 3. Groq Qwen selects zero, one or two menu IDs in a bounded JSON planning call.
    The server validates the IDs, not model-provided query strings. It revalidates
    session ownership and runs only read-only approved public searches.
-4. Merge novel relevant official sources (eight-source maximum), then generate
+4. After each search, check the newly observed evidence. Skip a redundant
+   same-topic/same-type search once adequate evidence has been found, or
+   try one alternate allowed evidence type if the first found nothing.
+   Keep the two-action ceiling and optional research time budget.
+5. Merge novel relevant official sources (eight-source maximum), then generate
    the final explanation. Unsupported general education is separately labelled.
-5. Check citations, answer formatting, provision coverage and known legal
+6. Check citations, answer formatting, provision coverage and known legal
    status. A fast answer that fails citation/grounding checks can get one
    bounded repair; failure returns an honest retrieval fallback.
 
 Simple, adequately covered questions retain a single generation request.
 Extra research is performed after reserving the chat turn to avoid blocking
 the initial submission. The planner is optional; failure preserves initial
-retrieval, and no unbounded model or tool loop is possible.
+retrieval, and no unbounded model or tool loop is possible. The planning and
+repair calls have shorter transport timeouts than final generation; a provider
+quota or credential failure during planning does not trigger another provider
+request. The service records only anonymous counts, timings and fixed stop
+categories, never prompts or documents. The asynchronous startup check replaces
+the earlier synthetic model ping with a fixed public-law planner and read-only
+search check; it does not create a chat or verify legal correctness.
 
 ## Private case chat
 
 Selected cases retain owner-scoped private retrieval, with deterministic
-planning, independent topic retrieval, limited synonym retries, and existing
+planning, independent topic retrieval, limited synonym retries, request-local reuse of token/date/sentence features, and existing
 specialized timeline, case summary, legal-reference and evidence-review tools.
 The backend processes private material without sending it to Groq. Explicit
 private Learning Studio requests remain private. No additional public

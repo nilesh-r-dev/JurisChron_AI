@@ -5,10 +5,14 @@ choose enumerated, read-only searches of the owner-approved public library.
 No model-generated SQL, URLs, private queries or unbounded loops.
 """
 import re
+import logging
+import time
 from backend import cloud_shared as shared, cloud_quality as quality
 from backend import cloud_case_summary as cs, cloud_catalog as catalog
 
+LOG=logging.getLogger("uvicorn.error")
 MAX_ACTIONS=2
+MAX_RESEARCH_SECONDS=12
 MAX_PUBLIC_SOURCES=8
 MAX_PRIVATE_SOURCES=16
 MAX_TOPICS=4
@@ -51,14 +55,15 @@ def private_sources(rows,question,overview=False):
         return quality.select_sources(rows,question,overview=overview)
     topics=split_topics(question)
     groups=[]
+    prepared=quality.PreparedCase(rows)
     for topic in topics:
-        found=quality.select_sources(rows,topic,limit=MAX_PRIVATE_SOURCES)
+        found=quality.select_sources(rows,topic,limit=MAX_PRIVATE_SOURCES,prepared=prepared)
         # Retry only a missing topical match, never replace an exact date,
         # person or numbered legal provision with a vague synonym search.
         if not found and not re.search(r'\d',topic) and not cs.who_question(topic):
             aliases=[extra for pattern,extra in ALIASES if re.search(pattern,topic,re.I)]
             if aliases:
-                found=quality.select_sources(rows,topic+' '+' '.join(aliases[:2]),limit=6)
+                found=quality.select_sources(rows,topic+' '+' '.join(aliases[:2]),limit=6,prepared=prepared)
         groups.append(found)
     return interleave(groups,MAX_PRIVATE_SOURCES,True)
 
@@ -77,16 +82,17 @@ def approved(row):
 def covered(topic,sources):
     terms=set(shared.words(topic))
     if not terms:return bool(sources)
-    required=min(2,len(terms))
+    required=max(1,(len(terms)*2+2)//3)
     return any(len(terms & quality.tokens(str(s.get('filename',''))+' '+str(s.get('content',''))))>=required for s in sources if approved(s))
 
 def public_options(question,sources):
     """Build a constrained tool menu for weakly covered or complex topics.
     Never loosen an explicitly named article, Act/section, or case identity."""
-    options=[];seen=set()
+    groups=[];seen=set()
     topics=split_topics(question)
     deep=len(topics)>1 or bool(re.search(r"\b(?:compare|analyse|analyze|analysis|detailed|in detail|research|precedents?|case law)\b",question,re.I))
     for topic in topics:
+        options=[]
         if not shared.is_legal(topic):continue
         if shared.exact_ref(topic) is not None or shared.topic(topic) or shared.overview_act(topic) or shared.NAMED_JUDGMENT.search(topic):continue
         if covered(topic,sources) and not deep:continue
@@ -97,43 +103,82 @@ def public_options(question,sources):
         for mode in modes:
             q=topic[:500].strip()
             k=(q.casefold(),mode)
-            if k not in seen:seen.add(k);options.append({'query':q,'mode':mode})
+            if k not in seen:seen.add(k);options.append({'query':q,'mode':mode,'topic':topic})
         # Relax only filler/extra terms from the user's original question,
         # not a specific named statute or number. No model-supplied queries.
         if len(terms)>3 and not shared.act_names(topic) and not re.search(r'\d',topic):
             q=' '.join(terms[:3]);mode='judgment' if wants_judgments else 'law'
             k=(q.casefold(),mode)
-            if k not in seen:seen.add(k);options.append({'query':q,'mode':mode})
-    return options[:8]
+            if k not in seen:seen.add(k);options.append({'query':q,'mode':mode,'topic':topic})
+        groups.append(options)
+    return [group[i] for i in range(max(map(len,groups),default=0)) for group in groups if i<len(group)][:8]
 
-def refine_public(question,sources,choose,search):
-    """The model selects tool IDs, not arguments. Observe only approved results.
-    At most one planning turn and two extra retrieval calls."""
-    if any(not approved(s) for s in sources):return sources
+def refine_public(question,sources,choose,search,trace=None):
+    """Observe evidence, select allowlisted actions, execute and reassess.
+    One model decision, at most two searches. A successful search can make a
+    same-topic/same-kind second action redundant. Retain original citations.
+    """
+    started=time.monotonic()
+    info={'planner':0,'selected':0,'executed':0,'novel':0,'stop':'not_needed'}
+    def finish(result):
+        info['elapsed_ms']=round((time.monotonic()-started)*1000)
+        if trace is not None:trace.update(info)
+        if info['planner']:
+            LOG.info('Agentic RAG: planner=%d selected=%d executed=%d novel=%d stop=%s elapsed_ms=%d',
+                     info['planner'],info['selected'],info['executed'],info['novel'],info['stop'],info['elapsed_ms'])
+        return result
+    if any(not approved(s) for s in sources):
+        info['stop']='blocked';return finish(sources)
     options=public_options(question,sources)
-    if not options:return sources
+    if not options:return finish(sources)
+    info['planner']=1
     ids=choose(question,sources,options)
-    if not isinstance(ids,(list,tuple)):return sources
     valid=[]
-    for i in ids:
-        if type(i) is int and 1<=i<=len(options) and i not in valid:valid.append(i)
-        if len(valid)==MAX_ACTIONS:break
-    if not valid:return sources
-    groups=[];seen={key(s) for s in sources}
+    if isinstance(ids,(list,tuple)):
+        for i in ids:
+            if type(i) is int and 1<=i<=len(options) and i not in valid:valid.append(i)
+            if len(valid)==MAX_ACTIONS:break
+    info['selected']=len(valid)
+    if not valid:
+        info['stop']='planner_stop';return finish(sources)
+    groups=[];seen={key(s) for s in sources};satisfied=set()
     for i in valid:
+        if time.monotonic()-started>=MAX_RESEARCH_SECONDS:
+            info['stop']='time_budget';break
         tool=options[i-1]
+        identity=(tool['topic'],tool['mode'])
+        # Evaluate the newly retrieved evidence, not just the original plan.
+        # Never skip a different topic or a different evidence type.
+        if identity in satisfied:
+            info['stop']='evidence_sufficient';continue
         found=[]
-        for row in search(tool['query'],tool['mode']):
+        info['executed']+=1
+        try:
+            rows=search(tool['query'],tool['mode'])
+        except Exception as exc:
+            LOG.warning('Optional public research search failed: %s',type(exc).__name__)
+            info['stop']='search_failed';continue
+        for row in rows:
             if not approved(row) or key(row) in seen:continue
             if not covered(tool['query'],[row]):continue
             seen.add(key(row));found.append(row)
             if len(found)>=2:break
         groups.append(found)
+        if found and covered(tool['topic'],found):satisfied.add(identity)
+        # The first observation can show a search failed to fill the gap.
+        # A single alternate allowlisted action is permitted for that topic
+        # even when the planner initially selected only one search.
+        if not found and len(valid)==1 and not covered(tool['topic'],sources):
+            alternate=next((j for j,opt in enumerate(options,1)
+                            if j!=i and opt['topic']==tool['topic'] and opt['mode']!=tool['mode']),None)
+            if alternate is not None:valid.append(alternate)
     new=interleave(groups,4)
-    if not new:return sources
-    # Keep first-pass evidence first, but reserve room for newly retrieved
-    # evidence. The final model receives the resulting citation order only.
-    return list(sources)[:MAX_PUBLIC_SOURCES-len(new)]+new
+    info['novel']=len(new)
+    if info['stop']=='not_needed':info['stop']='completed' if new else 'no_novel_evidence'
+    if not new:return finish(sources)
+    # Preserve at least the first four original sources, and keep statutory
+    # provisions and distinct evidence types ahead of lower-ranked duplicates.
+    return finish(list(sources)[:MAX_PUBLIC_SOURCES-len(new)]+new)
 
 def primary_citation_missing(question,answer,sources):
     """A cited repeal/other source cannot substitute for the requested rule.

@@ -65,6 +65,58 @@ class AgentTest(unittest.TestCase):
         for malformed in ('{"search_ids":[9]}','{"search_ids":[true]}','{"search_ids":[1],"query":"private"}','{"search_ids":[1,2,1]}','not json'):
             with patch.object(qwen,'_completion',return_value=malformed):
                 self.assertEqual(qwen.choose_research_actions('legal remedies',[],menu),[])
+    def test_agent_recovers_from_empty_first_search(self):
+        q='Explain legal remedies for delayed construction'
+        row=source('Legal remedies for delayed construction.',2)
+        trace={}
+        with patch.object(qwen,'choose_research_actions',return_value=[1]),patch.object(chat.shared,'search',side_effect=[[],[row]]) as search:
+            got=agent.refine_public(q,[],qwen.choose_research_actions,lambda query,mode:chat.shared.search(None,query,mode),trace)
+        self.assertEqual(got,[row])
+        self.assertEqual(search.call_count,2)
+        self.assertEqual(trace['selected'],1)
+        self.assertEqual(trace['executed'],2)
+        self.assertEqual(trace['novel'],1)
+
+    def test_agent_skips_redundant_second_action_after_success(self):
+        question='Explain legal remedies for delayed commercial construction'
+        row=source('Legal remedies for delayed commercial construction.',2)
+        options=agent.public_options(question,[])
+        self.assertGreaterEqual(len(options),3)
+        trace={}
+        with patch.object(chat.shared,'search',return_value=[row]) as search:
+            got=agent.refine_public(question,[],lambda *_:[1,3],lambda query,mode:chat.shared.search(None,query,mode),trace)
+        self.assertEqual(got,[row])
+        search.assert_called_once()
+        self.assertEqual(trace['stop'],'evidence_sufficient')
+
+    def test_multi_topic_menu_preserves_each_question(self):
+        question='Explain legal remedies for delayed construction? Explain contract termination? Explain court jurisdiction? Explain property dispute resolution?'
+        options=agent.public_options(question,[])
+        self.assertEqual(len(set(o['topic'] for o in options)),4)
+        self.assertLessEqual(len(options),8)
+
+    def test_research_filler_not_required_to_retrieve_sources(self):
+        self.assertEqual(chat.shared.words('Research contract damages in detail'),['contract','damages'])
+        self.assertTrue(agent.covered('Research contract damages in detail',[source('The contract specifies damages.')]))
+
+    def test_startup_agent_probe_uses_actual_agent_tool_path(self):
+        row=source('The contract specifies damages.')
+        with patch.object(qwen,'configured',return_value=True),patch.object(qwen,'choose_research_actions',return_value=[1]) as choose,patch.object(chat.shared,'search',return_value=[row]) as search, self.assertLogs(qwen.LOG,level='INFO') as logs:
+            qwen.verify_agent_inference(lambda query,mode:chat.shared.search(None,query,mode))
+        choose.assert_called_once()
+        search.assert_called_once()
+        self.assertIn('PASS: Agentic RAG live public search verified',str(logs.output))
+
+    def test_planner_rate_limit_does_not_repeat_provider_call(self):
+        question='Explain legal remedies for delayed construction'
+        saved={'id':UUID(ID),'seq':1,'question':question,'answer':'','status':'running:fixture','sources':[]}
+        result={**saved,'status':'unavailable','answer':'AI usage limit reached. Please try again later.'}
+        finish=Cursor([result])
+        with patch.object(chat,'db',return_value=fake_db(finish)),patch.object(qwen,'choose_research_actions',side_effect=qwen.HostedError('rate_limited')),patch.object(qwen,'generate') as generate:
+            chat.complete_hosted(('fixture',A,'fixture@example.invalid'),A,UUID(ID),saved,'running:fixture',question,[],question,True)
+        generate.assert_not_called()
+        self.assertIn('usage limit',finish.calls[0][1][1])
+
     def test_primary_requested_provision_must_be_cited(self):
         primary=source('The provision describes an obligation.',1,'Indian Penal Code','Section 202 · India Code', 'public_law')
         secondary=source('Repeal and savings.',2,'Bharatiya Nyaya Sanhita','Section 358 · India Code','public_law')

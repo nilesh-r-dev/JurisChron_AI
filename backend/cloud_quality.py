@@ -67,25 +67,43 @@ def stitch_overlapping_rows(rows):
         if current is not None:result.append(current)
     return result
 
-def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
+class PreparedCase:
+    """Request-local features, shared across independent topic searches.
+    Never persisted or cached across users/cases.
+    """
+    def __init__(self, rows):
+        self.data=[]
+        self._statements={}
+        self._clean={}
+        for i,r in enumerate(stitch_overlapping_rows(list(unique_rows(rows))[:MAX_ROWS])):
+            body=r['content']
+            self.data.append((i,r,tokens(body),tokens(r.get('filename')),set(cs.requested_dates(body))))
+
+    def statements(self,i,r):
+        if i not in self._statements:
+            statements=cs.sentences(r['content'])
+            self._statements[i]=(statements,[tokens(p) for p in statements])
+        return self._statements[i]
+
+    def normalized(self,i,r):
+        if i not in self._clean:
+            self._clean[i]=cs.clean(r['content']).casefold()
+        return self._clean[i]
+
+
+def select_sources(rows, question='', overview=False, limit=MAX_SOURCES, *, prepared=None):
     """Search all bounded case chunks, with IDF, date, sentence and source diversity.
     For precise queries, require actual lexical/date evidence; aliases only boost.
     """
-    rows=stitch_overlapping_rows(list(unique_rows(rows))[:MAX_ROWS])
-    if not rows:return []
+    prepared=prepared if prepared is not None else PreparedCase(rows)
+    data=prepared.data
+    if not data:return []
     terms=query_terms(question)
     wanted=set(cs.question_dates(question))
     quoted=cs.excerpt_question(question)
     broad=not quoted and (overview or bool(cs.TIMELINE.search(question) or cs.OVERVIEW.search(question)) and not wanted)
     quoted_text=cs.clean(re.sub(r'\bPage\s+\d+\s+of\s+\d+\b',' ',question,flags=re.I)).casefold() if quoted else ''
     expanded=concepts(terms)
-    data=[]
-    for i,r in enumerate(rows):
-        body=r['content']
-        words=tokens(body)
-        names=tokens(r.get('filename'))
-        ds=set(cs.requested_dates(body))
-        data.append((i,r,words,names,ds))
     df=Counter(w for _,_,words,names,_ in data for w in terms & (words|names))
     weight={w:1+math.log((1+len(data))/(1+df[w])) for w in terms}
     ranked=[]
@@ -99,8 +117,8 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
             continue
         # Generic one-word results lose to passages that cover multiple concepts
         # together. Exact dates outrank all approximate matches.
-        statements=cs.sentences(r['content'])
-        local=max((len(terms & tokens(p)) for p in statements),default=len(hit))
+        statements,statement_tokens=prepared.statements(i,r)
+        local=max((len(terms & words) for words in statement_tokens),default=len(hit))
         score=sum(weight[w] for w in hit)+1.5*sum(weight[w] for w in title_hit)
         score+=3*local+0.45*min(5,len(words & expanded))+30*len(exact_dates)
         if quoted:
@@ -116,7 +134,7 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
     selected=[];docs=Counter();seen=set();covered=set()
     def add(row):
         _,i,r,words,ds=row
-        key=cs.clean(r['content']).casefold()
+        key=prepared.normalized(i,r)
         if i in seen or key in covered or len(selected)>=limit:return
         selected.append(r);seen.add(i);covered.add(key);docs[str(r.get('document_id'))]+=1
     # Cover the beginning and latest dated material, plus contrasting claims,
@@ -140,7 +158,7 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
             if len(ordered)>1 and formal_header(ordered[0][2].get('content','')):
                 add(ordered[1])
                 add(ordered[-2])
-        opening=next((x for x in ranked if any(cs.opening_statement(p) for p in cs.sentences(x[2]['content']))),None)
+        opening=next((x for x in ranked if any(cs.opening_statement(p) for p in prepared.statements(x[1],x[2])[0])),None)
         if opening:add(opening)
         dated=[x for x in ranked if x[4]]
         if dated:
@@ -154,7 +172,7 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES):
             if len(selected)>=min(limit,10):break
     # Diversity penalty prevents repetitive adjacent passages from dominating.
     while len(selected)<limit:
-        choices=[x for x in ranked if x[1] not in seen and cs.clean(x[2]['content']).casefold() not in covered]
+        choices=[x for x in ranked if x[1] not in seen and prepared.normalized(x[1],x[2]) not in covered]
         if not choices:break
         best=max(choices,key=lambda x:(x[0]-2*docs[str(x[2].get('document_id'))],-x[1]))
         add(best)

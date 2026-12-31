@@ -541,6 +541,7 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
 def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,retrieval_query,legal_general):
     final_sources=sources
     started=time.monotonic()
+    planner_error=None
     if legal_general:
         # This path is scheduled only for a general chat with public sources.
         # Revalidate the session for any additional database tools; never let
@@ -549,13 +550,21 @@ def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,re
             with db(identity) as c:
                 active=session(c,uid,sid)
                 if active['case_id']:return []
+                c.execute("SET LOCAL statement_timeout='4s'")
                 return shared.search(c,query,mode)
         try:
             sources=agent.refine_public(retrieval_query,sources,qwen.choose_research_actions,search_public)
             final_sources=sources
+        except qwen.HostedError as exc:
+            # A provider-wide rejection cannot be solved by immediately
+            # spending another request on the same provider.
+            if exc.kind in ('rate_limited','invalid_key','invalid_key_format','access_denied','model_unavailable','not_configured'):
+                planner_error=exc
+            LOG.warning('Optional research planner unavailable: %s',exc.kind)
         except Exception as exc:
             LOG.warning('Optional research step unavailable: %s',type(exc).__name__)
     try:
+        if planner_error:raise planner_error
         text=qwen.generate(model_question,sources,[],False,False)
         status,answer,final_sources=hosted_checked_answer(text,sources,retrieval_query,legal_general)
         # A successful, fast model response with invalid citations can trigger

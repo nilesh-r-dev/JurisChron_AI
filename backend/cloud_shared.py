@@ -156,7 +156,7 @@ def words(q):
                               if 2<=len(w)<=60 and w.casefold() not in STOP and w.casefold() not in QUERY_FILLER))[:12]
 
 # Retrieval should match the subject, not instructions about answer length.
-QUERY_FILLER=set("detail details detailed exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question versus vs judgement ruling verdict holding".split())
+QUERY_FILLER=set("research analyze analyse analysis compare detailed detail details exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question versus vs judgement ruling verdict holding".split())
 TOPIC_TRAFFIC=re.compile(r'\b(?:traffic rules?|driving rules?|road traffic rules?)\b',re.I)
 
 def topic(question):

@@ -17,7 +17,7 @@ from backend.cloud_documents_schema import migrate_documents,verify_documents
 from backend.cloud_document_actions import router as document_actions_router
 from backend.cloud_retrieval import router as retrieval_router
 from backend.cloud_chat import router as chat_router, worker_router, worker_configured
-from backend import cloud_qwen as qwen
+from backend import cloud_qwen as qwen, cloud_shared as shared
 
 from backend.cloud_original import router as original_router
 from backend.cloud_learning import router as learning_router
@@ -113,6 +113,19 @@ def failure_category(exc):
     return "other_database_error"
 
 
+def check_public_agent():
+    # This fixed startup probe reads only the explicitly approved public
+    # library, with a read-only transaction and bounded statement timeout.
+    from psycopg.rows import dict_row
+    def search(query,mode):
+        with connect_database() as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute("SET TRANSACTION READ ONLY")
+                cur.execute("SET LOCAL statement_timeout='4s'")
+                return shared.search(cur,query,mode)
+    qwen.verify_agent_inference(search)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     # Cloud schema bootstrap is idempotent.
@@ -128,7 +141,7 @@ async def lifespan(_app):
         raise RuntimeError("Cloud migration failed: " + category) from None
     # Probe asynchronously so an AI provider outage never blocks the database or sign-in.
     if qwen.configured():
-        threading.Thread(target=qwen.verify_inference, name='hosted-ai-check', daemon=True).start()
+        threading.Thread(target=check_public_agent, name='hosted-ai-check', daemon=True).start()
     yield
 
 

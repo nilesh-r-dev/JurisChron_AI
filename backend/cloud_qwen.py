@@ -135,7 +135,7 @@ def make_messages(question, sources, history, case_context, allow_private):
     return [{'role': 'system', 'content': system},
             {'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}]
 
-def _completion(messages, max_tokens=1200, probe=False):
+def _completion(messages, max_tokens=1200, probe=False, timeout=20):
     if not configured():
         raise HostedError('not_configured')
     try:
@@ -151,7 +151,7 @@ def _completion(messages, max_tokens=1200, probe=False):
                                               'Content-Type': 'application/json', 'Accept': 'application/json',
                                               'User-Agent': 'JurisChronAI/1.0'})
     try:
-        with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE + 1)
         if len(raw) > MAX_RESPONSE:
             raise HostedError('invalid_response')
@@ -235,7 +235,7 @@ def choose_research_actions(question,sources,options):
     )
     messages=[{'role':'system','content':system},{'role':'user','content':json.dumps(
         {'question':question[:1000],'observed_evidence':evidence,'available_tools':menu},ensure_ascii=False)}]
-    raw=_completion(messages,max_tokens=220)
+    raw=_completion(messages,max_tokens=300,timeout=7)
     raw=re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip(), flags=re.I)
     try:
         result=json.loads(raw)
@@ -254,7 +254,7 @@ def repair_grounded_answer(question,sources):
         raise HostedError('private_context_blocked')
     messages=make_messages(question,sources,[],False,False)
     messages[0]['content']+=' The previous answer failed a grounding or citation check. Rewrite concisely. Cite the primary requested provision where available; use only valid evidence IDs and label unverified material separately. Do not copy long excerpts.'
-    return _completion(messages,max_tokens=1600)
+    return _completion(messages,max_tokens=1600,timeout=8)
 
 def verify_inference():
     """One fixed synthetic probe on startup; no user data, no history, no DB."""
@@ -271,3 +271,37 @@ def verify_inference():
         _probe_status = exc.kind
         LOG.warning('Hosted Qwen startup check: %s', exc.kind)
 
+
+
+def verify_agent_inference(search):
+    """Replace the simple startup ping with a one-call public agent smoke test.
+
+    Empty initial evidence is intentional: test the tool-selection path,
+    not a user's saved conversation. No user identity or private rows.
+    """
+    global _probe_status
+    if not configured():return
+    from backend import cloud_agent as agent
+    _probe_status='checking'
+    trace={}
+    def choose(question,sources,options):
+        global _probe_status
+        ids=choose_research_actions(question,sources,options)
+        # A successfully parsed response confirms transport/inference, even
+        # if the controller declines the search. Report the latter separately.
+        _probe_status='verified'
+        LOG.info('PASS: Hosted Qwen inference verified.')
+        return ids
+    try:
+        rows=agent.refine_public('Explain contract damages in detail',[],choose,search,trace)
+        if trace.get('executed') and rows and all(agent.approved(r) for r in rows):
+            LOG.info('PASS: Agentic RAG live public search verified (actions=%d, official_sources=%d, elapsed_ms=%d).',
+                     trace['executed'],len(rows),trace['elapsed_ms'])
+        else:
+            LOG.warning('Agentic RAG live check incomplete: %s (actions=%d).',
+                        trace.get('stop','unavailable'),trace.get('executed',0))
+    except HostedError as exc:
+        _probe_status=exc.kind
+        LOG.warning('Hosted Qwen startup check: %s',exc.kind)
+    except Exception as exc:
+        LOG.warning('Agentic RAG live check unavailable: %s',type(exc).__name__)
