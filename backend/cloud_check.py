@@ -210,7 +210,7 @@ def health():
 def readiness():
     ok = ready()
     return JSONResponse(
-        {"release": "rag-resilience-v1",
+        {"release": "rag-mixed-questions-v1",
          "database": "connected" if ok else "unavailable",
          "stage": "private-document-chat",
          "schema": "ready" if ok else "unavailable",

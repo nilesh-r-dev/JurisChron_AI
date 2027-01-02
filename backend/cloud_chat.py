@@ -397,6 +397,78 @@ def public_chat_sources(c,question,mode='all',*,diagnostics=None):
                 if len(out)==8:return out
     return out
 
+MIXED_PRIVATE_CONTEXT=re.compile(r'\b(?:my case|this case|our case|uploaded (?:case|document|pdf|file)|my (?:court |case )?documents?)\b',re.I)
+
+def mixed_tasks(question,case_id):
+    """Treat a pasted checklist as separate tasks, not one dominant intent."""
+    items=agent.explicit_topics(question)
+    if not items or not (case_id or any(
+            preparation.requested(q) or case_law.requested(q) or case_summary.OVERVIEW.search(q)
+            or PRIVATE_KNOWLEDGE_REQUEST.search(q) or MIXED_PRIVATE_CONTEXT.search(q) for q in items)):
+        return []
+    return items
+
+def mixed_plan(c,uid,case_id,items):
+    tasks=[]
+    for q in items[:agent.MAX_TOPICS]:
+        if preparation.requested(q):kind='preparation'
+        elif case_law.requested(q):kind='case_law'
+        elif PRIVATE_KNOWLEDGE_REQUEST.search(q):kind='private_learning'
+        elif MIXED_PRIVATE_CONTEXT.search(q):kind='case'
+        elif not use_case_context(q,case_id) and shared.is_legal(q):kind='public'
+        elif case_id or case_summary.OVERVIEW.search(q):kind='case'
+        else:kind='general'
+        tasks.append((q,kind))
+    needs_case=case_id and any(kind in ('preparation','case_law','case') for _,kind in tasks)
+    rows=quality.owned_case_records(c,uid,case_id) if needs_case else []
+    inventory=quality.coverage(c,uid,case_id) if needs_case and any(k=='preparation' for _,k in tasks) else []
+    results=[]
+    started=time.monotonic()
+    for q,kind in tasks:
+        sources=[];answer=None
+        if kind=='public':
+            state={}
+            if time.monotonic()-started>=12:state['timed_out']=True
+            else:sources=public_chat_sources(c,q,diagnostics=state)
+            if state.get('timed_out'):_,answer=search_timeout_answer(q,sources)
+            else:answer=shared.chat_answer(q,sources)
+            if re.search(r'\b(?:in|into)\s+(?:marathi|hindi)\b',q,re.I) and not shared.localized_traffic(q,sources):
+                answer+='\n\nA translated source-based explanation is not available for this question. For translation, ask this public-law question separately in General conversation.'
+        results.append((q,kind,answer,sources))
+    return results,rows,inventory
+
+def mixed_answer(items,plan,rows,inventory,history,case_id):
+    """Separate each answer and remap citations into one shared source list.
+    Never send the composite message or any selected-case content to a model.
+    """
+    parts=[];sources=[];seen={}
+    stitched=quality.stitch_overlapping_rows(list(quality.unique_rows(rows)))
+    for n,(q,kind,answer,local) in enumerate(plan,1):
+        if answer is None:
+            if kind=='private_learning':
+                answer='Ask this saved-knowledge question separately in General conversation so I can search the correct private library.'
+            elif kind in ('case','case_law','preparation') and not case_id:
+                answer='Select the relevant case in Case context to answer this from your uploaded records.'
+            elif kind=='preparation':
+                answer,local=preparation.analyze(q,stitched,inventory,history)
+            elif kind=='case_law':
+                answer,local=case_law.answer(stitched)
+            elif kind=='case':
+                local=agent.private_sources(rows,q,overview=bool(case_summary.OVERVIEW.search(q) or case_summary.TIMELINE.search(q)))
+                answer=agent.private_answer(q,local,q)
+            else:
+                answer='Ask this general question separately in General conversation for a generated explanation.'
+        indexes={}
+        for i,row in enumerate(local,1):
+            key=(row.get('source_kind'),agent.key(row,private=row.get('source_kind')=='private_case'),row.get('content'))
+            if key not in seen:
+                sources.append(row);seen[key]=len(sources)
+            indexes[i]=seen[key]
+        answer=re.sub(r'(?<!\\)\[S(\d+)\]',lambda m:'[S'+str(indexes[int(m.group(1))])+']' if int(m.group(1)) in indexes else '[source not available]',answer)
+        parts.append('## '+str(n)+'. '+case_summary.safe_md(q)+'\n\n'+answer)
+    if len(items)>len(plan):parts.append('Additional questions were not processed in this turn. Please submit the remaining items separately.')
+    return '\n\n'.join(parts),sources
+
 def hosted_checked_answer(answer,sources,question,legal_general,followup=None):
     """Allow unsourced general education, never pretend an unmatched passage is a citation."""
     answer=shared.clean_generated(answer).replace('General information (not verified against the library)',GENERAL_INFORMATION_HEADING)
@@ -438,60 +510,73 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         existing=existing_request(c,uid,sid,payload)
         if existing:return clean_response(existing,200)
         history=previous(c,uid,sid)
-        focus=case_summary.focus(payload.question,history)
-        preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and (preparation.ROLE_ONLY.fullmatch(payload.question) or preparation.party.stated_reference(payload.question)))
-        preparation_context=bool(s['case_id'] and preparation_request)
-        law_request=not preparation_request and (case_law.requested(payload.question) or
-            (case_summary.is_followup(payload.question) and case_law.requested(focus)))
-        law_context=bool(s['case_id'] and law_request)
-        case_context=preparation_context or law_context or use_case_context(focus,s['case_id'])
-        law_rows=quality.owned_case_records(c,uid,s['case_id']) if law_context else []
-        preparation_rows=preparation_inventory=None
-        if preparation_context:
-            preparation_rows=quality.owned_case_records(c,uid,s['case_id'])
-            preparation_inventory=quality.coverage(c,uid,s['case_id'])
-        image_context=bool(not law_context and not preparation_context and s['case_id'] and IMAGE_QUESTION.search(focus+' '+payload.question))
-        if image_context:case_context=True
-        private_image_sources=image_sources(c,uid,s['case_id'],focus) if image_context else None
-        if s['case_id'] and case_summary.is_followup(payload.question) and not history:
-            case_context=True
-        # Public legal follow-ups use only re-retrieved approved sources. For
-        # general dialogue, use a previous prompt only if it was successfully
-        # generated in the same non-case conversation.
-        query=shared.question_context(payload.question,history)
-        if not s['case_id'] and case_summary.is_followup(payload.question) and focus!=payload.question:
-            prior=next((h for h in reversed(history) if h.get('question')==focus),None)
-            if prior and (prior.get('status')=='draft' or shared.is_legal(focus)):
-                query=focus+'\nFollow-up: '+payload.question
-        retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
-        legal_general=not law_request and not preparation_request and not case_context and shared.is_legal(retrieval_query)
-        # Only the active topic determines follow-up privacy. A previous
-        # private turn with no matches is still private.
-        active_history=[]
-        if case_summary.is_followup(payload.question):
-            for h in reversed(history):
-                active_history.append(h)
-                if not case_summary.is_followup(h.get('question','')):break
-        private_followup=bool(not s['case_id'] and any(
-            PRIVATE_KNOWLEDGE_REQUEST.search(h.get('question','')) or
-            any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or []))
-            for h in active_history))
-        private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus) or PRIVATE_KNOWLEDGE_REQUEST.search(payload.question)))
-        ambiguous=bool(not preparation_request and not s['case_id'] and not private_request and len(chat_topics(retrieval_query))==1
-                       and shared.exact_ref(retrieval_query) is False and not shared.reference_topics(retrieval_query))
-        public_sources=public_chat_sources(c,retrieval_query,diagnostics=search_state) if legal_general and not private_request else []
-        learned=saved=None
-        if not search_state.get('timed_out') and not law_request and not preparation_request and not s['case_id'] and not ambiguous:
-            # General legal questions should be explained from approved public
-            # sources (or general model knowledge), never silently replaced
-            # with a private PDF excerpt. Deliberately taught exact lessons
-            # remain available; explicit private requests stay private.
-            if not public_sources or private_request:
-                learning_query=PRIVATE_KNOWLEDGE_REQUEST.sub(' ',focus).strip() if private_request else focus
-                learned=knowledge.lookup(c,uid,learning_query or focus,allow_documents=private_request or not legal_general)
-            if not learned and not private_request and payload.use_ollama and len(chat_topics(retrieval_query))==1:
-                saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
-    if preparation_context:
+        multi=mixed_tasks(payload.question,s['case_id'])
+        # A vague follow-up to a mixed turn must not reuse that full prompt
+        # as model context or silently select the last intent.
+        previous_focus=case_summary.focus(payload.question,history)
+        if not multi and case_summary.is_followup(payload.question) and mixed_tasks(previous_focus,s['case_id']):
+            multi=[payload.question]
+            plan=[(payload.question,'clarify','Which numbered question would you like me to explain further? Please repeat that question or name its topic.',[])]
+            mixed_rows=[];mixed_inventory=[]
+        elif multi:
+            plan,mixed_rows,mixed_inventory=mixed_plan(c,uid,s['case_id'],multi)
+        else:
+            focus=case_summary.focus(payload.question,history)
+            preparation_request=preparation.continued(payload.question,history) or bool(s['case_id'] and (preparation.ROLE_ONLY.fullmatch(payload.question) or preparation.party.stated_reference(payload.question)))
+            preparation_context=bool(s['case_id'] and preparation_request)
+            law_request=not preparation_request and (case_law.requested(payload.question) or
+                (case_summary.is_followup(payload.question) and case_law.requested(focus)))
+            law_context=bool(s['case_id'] and law_request)
+            case_context=preparation_context or law_context or use_case_context(focus,s['case_id'])
+            law_rows=quality.owned_case_records(c,uid,s['case_id']) if law_context else []
+            preparation_rows=preparation_inventory=None
+            if preparation_context:
+                preparation_rows=quality.owned_case_records(c,uid,s['case_id'])
+                preparation_inventory=quality.coverage(c,uid,s['case_id'])
+            image_context=bool(not law_context and not preparation_context and s['case_id'] and IMAGE_QUESTION.search(focus+' '+payload.question))
+            if image_context:case_context=True
+            private_image_sources=image_sources(c,uid,s['case_id'],focus) if image_context else None
+            if s['case_id'] and case_summary.is_followup(payload.question) and not history:
+                case_context=True
+            # Public legal follow-ups use only re-retrieved approved sources. For
+            # general dialogue, use a previous prompt only if it was successfully
+            # generated in the same non-case conversation.
+            query=shared.question_context(payload.question,history)
+            if not s['case_id'] and case_summary.is_followup(payload.question) and focus!=payload.question:
+                prior=next((h for h in reversed(history) if h.get('question')==focus),None)
+                if prior and (prior.get('status')=='draft' or shared.is_legal(focus)):
+                    query=focus+'\nFollow-up: '+payload.question
+            retrieval_query=focus if case_summary.is_followup(payload.question) and focus!=payload.question else payload.question
+            legal_general=not law_request and not preparation_request and not case_context and shared.is_legal(retrieval_query)
+            # Only the active topic determines follow-up privacy. A previous
+            # private turn with no matches is still private.
+            active_history=[]
+            if case_summary.is_followup(payload.question):
+                for h in reversed(history):
+                    active_history.append(h)
+                    if not case_summary.is_followup(h.get('question','')):break
+            private_followup=bool(not s['case_id'] and any(
+                PRIVATE_KNOWLEDGE_REQUEST.search(h.get('question','')) or
+                any(x.get('source_kind')=='private_learning' for x in (h.get('sources') or []))
+                for h in active_history))
+            private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus) or PRIVATE_KNOWLEDGE_REQUEST.search(payload.question)))
+            ambiguous=bool(not preparation_request and not s['case_id'] and not private_request and len(chat_topics(retrieval_query))==1
+                           and shared.exact_ref(retrieval_query) is False and not shared.reference_topics(retrieval_query))
+            public_sources=public_chat_sources(c,retrieval_query,diagnostics=search_state) if legal_general and not private_request else []
+            learned=saved=None
+            if not search_state.get('timed_out') and not law_request and not preparation_request and not s['case_id'] and not ambiguous:
+                # General legal questions should be explained from approved public
+                # sources (or general model knowledge), never silently replaced
+                # with a private PDF excerpt. Deliberately taught exact lessons
+                # remain available; explicit private requests stay private.
+                if not public_sources or private_request:
+                    learning_query=PRIVATE_KNOWLEDGE_REQUEST.sub(' ',focus).strip() if private_request else focus
+                    learned=knowledge.lookup(c,uid,learning_query or focus,allow_documents=private_request or not legal_general)
+                if not learned and not private_request and payload.use_ollama and len(chat_topics(retrieval_query))==1:
+                    saved=knowledge.reusable(c,uid,payload.question,public_sources,legal_general)
+    if multi:
+        multi_answer,sources=mixed_answer(multi,plan,mixed_rows,mixed_inventory,history,s['case_id'])
+    elif preparation_context:
         # Review all bounded private indexed rows and the complete file
         # inventory, then persist only the cited sources. No model receives them.
         prep_rows=quality.stitch_overlapping_rows(list(quality.unique_rows(preparation_rows)))
@@ -509,9 +594,9 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
+    want_hosted=(not multi and not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not multi and not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -532,7 +617,9 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         if count['latest']!=(history[-1]['seq'] if history else 0):
             raise HTTPException(409,'Conversation changed; refresh and try again')
         mode='offline' if payload.use_ollama and not ai_available() else 'retrieved'
-        if preparation_request:
+        if multi:
+            status,answer=('retrieved' if sources else 'not_found'),multi_answer
+        elif preparation_request:
             status,answer=('retrieved' if sources else 'not_found'),preparation_answer
         elif law_request:
             status,answer=('retrieved' if sources else 'not_found'),law_answer

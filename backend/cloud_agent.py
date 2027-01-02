@@ -15,7 +15,7 @@ MAX_ACTIONS=2
 MAX_RESEARCH_SECONDS=12
 MAX_PUBLIC_SOURCES=8
 MAX_PRIVATE_SOURCES=16
-MAX_TOPICS=4
+MAX_TOPICS=6
 # A deliberately small set of equivalent search phrases. These are retrieval
 # hints, not new facts or assumptions about who did what.
 ALIASES=(
@@ -29,8 +29,23 @@ ALIASES=(
     (r'\breceipt\b','received receipt'),
 )
 
+def explicit_topics(question):
+    """Recognize pasted bullet/number lists, including Markdown escaped bullets.
+    Do not split ordinary hyphens, dates, or clauses within an item.
+    """
+    q=str(question or '').strip()
+    q=re.sub(r'\\(?=[-*])','',q)
+    # Dash bullets may be flattened onto one line by the chat composer.
+    # Numbered bullets require line boundaries so section numbers stay intact.
+    if not re.match(r'(?:[-*•]\s+|\d{1,2}[.)]\s+)',q):return []
+    parts=re.split(r'(?:^|\s+)[-*•]\s+|(?:^|\n)\s*\d{1,2}[.)]\s+',q)
+    parts=[p.strip() for p in parts if p.strip()]
+    return parts if len(parts)>1 else []
+
 def split_topics(question):
-    parts=re.split(r'(?<=\?)\s+|(?:\n+\s*|;\s*|\s+and\s+)(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me)\b)',question,flags=re.I)
+    explicit=explicit_topics(question)
+    if explicit:return explicit[:MAX_TOPICS]
+    parts=re.split(r'(?<=\?)\s+|(?:\n+\s*|;\s*|\s+and\s+)(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me|compare|summari[sz]e)\b)',question,flags=re.I)
     return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:MAX_TOPICS] or [question]
 
 def key(row,private=False):

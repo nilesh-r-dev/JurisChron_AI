@@ -54,7 +54,7 @@ def requested(question):
 def focused(question,history=()):
     q=str(question or '')
     # Compound preparation requests retain the complete case review.
-    if re.search(r"\b(?:strengths?|documents? (?:needed|required)|checklist|full (?:case|review|analysis))\b",q,re.I):
+    if re.search(r"\b(?:strengths?|(?:documents?|evidence|proof|records?) (?:(?:is|are) )?(?:needed|required|missing)|missing (?:documents?|evidence|proof|records?)|checklist|full (?:case|review|analysis))\b",q,re.I):
         return False
     if (FOCUSED.search(q) and requested(q)) or ACTIVE_CHECK.fullmatch(q):
         return True

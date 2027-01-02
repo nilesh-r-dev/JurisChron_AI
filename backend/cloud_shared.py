@@ -151,6 +151,11 @@ def exact_ref(q):
 def reference_topics(q):
     """Resolve comparisons only where each statute is named or shared explicitly."""
     q=normalize_reference_query(q)
+    # Verified narrow cross-code correspondence, not a general guessed mapping.
+    # IPC 302 and BNS 103 share the official heading 'Punishment for murder'.
+    if (set(act_names(q))=={'IPC','BNS'} and listed_numbers(q)==['302']
+            and re.search(r'\b(?:corresponding|equivalent|replacement)\s+(?:BNS|Bharatiya Nyaya Sanhita)\b',q,re.I)):
+        return [('IPC','302'),('BNS','103')]
     whole=exact_ref(q)
     if whole:return [whole]
     acts=act_names(q)
@@ -183,7 +188,7 @@ def words(q):
                               if 2<=len(w)<=60 and w.casefold() not in STOP and w.casefold() not in QUERY_FILLER))[:12]
 
 # Retrieval should match the subject, not instructions about answer length.
-QUERY_FILLER=set("research analyze analyse analysis compare detailed detail details exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question versus vs judgement ruling verdict holding".split())
+QUERY_FILLER=set("research analyze analyse analysis compare detailed detail details exactly exact elaborate describe definition define meaning means example examples briefly brief summary summarize summarise full form simple words language easy understand follow followup up information discuss explain list provide write answer clarify question versus vs judgement ruling verdict holding marathi hindi english".split())
 TOPIC_TRAFFIC=re.compile(r'\b(?:traffic rules?|driving rules?|road traffic rules?)\b',re.I)
 
 def topic(question):
@@ -683,7 +688,7 @@ def format_status_note(text,i):
 
 def answer(question,sources):
     if not sources:
-        if exact_ref(question) is False:return 'Specify the Act and section, or ask about one provision at a time.'
+        if exact_ref(question) is False and not reference_topics(question):return 'Specify the Act and section, or ask about one provision at a time.'
         return 'No reliable matching legal source was found. Try the exact Act, article, section or judgment title. No legal rule is inferred from missing records.'
     omitted=omission_notice(question,sources)
     if omitted:return omitted
@@ -793,12 +798,57 @@ def plain_provision(question,sources,followup=None):
             return result
     return ''
 
+def verified_comparison(question,sources):
+    refs=reference_topics(question)
+    if set(refs)!={('IPC','302'),('BNS','103')}:return ''
+    verified={}
+    for act,number in refs:
+        for index,body in provision_sources((act,number),sources):
+            if re.search(r'punishment for murder',body,re.I) and re.search(r'death or',body,re.I) and re.search(r'imprisonment for life',body,re.I) and re.search(r'liable to fine',body,re.I):
+                verified[act]=(index,body)
+                break
+    if set(verified)!={'IPC','BNS'}:return ''
+    a,_=verified['IPC'];b,body=verified['BNS']
+    text=(f'**IPC Section 302:** The former penal code prescribed death or life imprisonment, along with liability to a fine, for murder. [S{a}]\n\n'
+          f'**BNS Section 103(1):** The corresponding provision prescribes the same basic punishment. [S{b}]')
+    if re.search(r'group of five or more persons acting in concert',body,re.I) and re.search(r'personal belief',body,re.I):
+        text+=f'\n\n**Additional provision:** Section 103(2) separately addresses murder by a group of five or more acting together on specified grounds including caste, race or personal belief. [S{b}]'
+    return text+'\n\nWhich code applies depends on the relevant dates, commencement and repeal/savings provisions.'
+
+def localized_traffic(question,sources):
+    """Small source-verified Marathi/Hindi overview, not general machine translation."""
+    if not topic(question) or topic(question)[0]!='MotorVehiclesAct':return ''
+    language=re.search(r'\b(?:in|into)\s+(marathi|hindi)\b',question,re.I)
+    if not language:return ''
+    mr=language[1].lower()=='marathi'
+    rules=(
+        ('112',r'limits? of speed|maximum speed','निर्धारित वेगमर्यादेचे पालन करा.','निर्धारित गति सीमा का पालन करें।'),
+        ('119',r'traffic signs','वाहतूक चिन्हे व संकेत पाळा.','यातायात संकेतों का पालन करें।'),
+        ('129',r'protective headgear','दुचाकीवरील हेल्मेटसंबंधी नियम पाळा.','दोपहिया वाहन पर हेलमेट संबंधी नियमों का पालन करें।'),
+        ('185',r'driving by a drunken person|under the influence','मद्य किंवा अमली पदार्थांच्या प्रभावाखाली वाहन चालवू नका.','शराब या नशीले पदार्थों के प्रभाव में वाहन न चलाएँ।'),
+        ('194B',r'safety belts?|seat belt','सीट बेल्टसंबंधी नियम पाळा.','सीट बेल्ट संबंधी नियमों का पालन करें।'),
+    )
+    lines=[]
+    for number,pattern,marathi,hindi in rules:
+        for i,body in provision_sources(('MotorVehiclesAct',number),sources):
+            if re.search(pattern,body,re.I):
+                lines.append(f'- {marathi if mr else hindi} ({ "कलम" if mr else "धारा"} {number}) [S{i}]')
+                break
+    if not lines:return ''
+    head='### भारतीय वाहतूक नियम — सोप्या मराठीत' if mr else '### भारतीय यातायात नियम — सरल हिंदी में'
+    intro='मोटार वाहन अधिनियमातील उपलब्ध स्रोतांवर आधारित मुख्य नियम:' if mr else 'मोटर वाहन अधिनियम के उपलब्ध स्रोतों पर आधारित मुख्य नियम:'
+    end='पूर्ण नियम, अपवाद आणि स्थानिक सूचना जाणून घेण्यासाठी मूळ स्रोत तपासा.' if mr else 'पूरे नियम, अपवाद और स्थानीय निर्देश जानने के लिए मूल स्रोत देखें।'
+    return head+'\n\n'+intro+'\n\n'+'\n'.join(lines)+'\n\n'+end
+
 def chat_answer(question,sources,followup=None):
     """An economical, honestly extractive fallback, not a raw PDF dump.
 
     Full excerpts remain accessible in source cards. Specialized verified
     explanations (when available) can be returned even without the model.
     """
+    if not re.search(r'\b(?:verbatim|exact (?:wording|text)|full (?:wording|text)|quote)\b',question,re.I):
+        special=verified_comparison(question,sources) or localized_traffic(question,sources)
+        if special:return special
     result=answer(question,sources)
     if not result.startswith('### Relevant legal source excerpts'):
         return with_reference_note(question,sources,result)
