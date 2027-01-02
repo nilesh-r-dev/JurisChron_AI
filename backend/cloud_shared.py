@@ -507,9 +507,18 @@ def search(c,question,mode='all',*,_expanded=False):
         # never claim absence of a legal rule from a missing search result.
         joined=' OR '.join(terms)
         threshold=max(2,(len(terms)*2+2)//3)
-        select=SELECT.replace("k.content\n FROM","k.content,ts_rank_cd(k.search_vector,websearch_to_tsquery('simple',%s),32) AS lexical_rank\n FROM",1)
-        select=select.replace("FROM jc_cloud.knowledge_chunks k JOIN","FROM matching_chunks m JOIN jc_cloud.knowledge_chunks k ON k.source_id=m.source_id AND k.chunk_no=m.chunk_no JOIN",1)
-        sql="WITH matching_chunks AS MATERIALIZED (SELECT source_id,chunk_no FROM jc_cloud.knowledge_chunks WHERE search_vector @@ websearch_to_tsquery('simple',%s)), candidates AS MATERIALIZED ("+select+PUBLIC_WHERE+""" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))"""
+        # Rank narrow keys first; defer PDF body and section-link metadata
+        # until after the indexed candidate limit. This reduces sort width
+        # and avoids extracting section URLs for thousands of weak hits.
+        sql="""WITH matching_chunks AS MATERIALIZED (
+            SELECT source_id,chunk_no,locator,
+                   ts_rank_cd(search_vector,websearch_to_tsquery('simple',%s),32) AS lexical_rank
+            FROM jc_cloud.knowledge_chunks
+            WHERE search_vector @@ websearch_to_tsquery('simple',%s)
+            ), candidates AS MATERIALIZED (
+            SELECT k.source_id,k.chunk_no,k.lexical_rank
+            FROM matching_chunks k JOIN jc_cloud.knowledge_sources s ON s.id=k.source_id
+            WHERE """+PUBLIC_WHERE+""" AND (k.locator LIKE 'PDF page %%' OR (s.studio_metadata->>'origin'='india_code_expansion_v1' AND k.locator LIKE '%% · India Code%%'))"""
         params=[joined,joined]
         if mode in ('law','judgment'):sql+=' AND s.source_type=%s';params.append(mode)
         elif re.search(r'\b(judgments?|precedents?|case law)\b',question,re.I):sql+=" AND s.source_type='judgment'"
@@ -517,8 +526,11 @@ def search(c,question,mode='all',*,_expanded=False):
         if acts and mode!='judgment':
             sql+=" AND (s.source_type='judgment' OR lower(s.studio_metadata->>'legacy_id')=ANY(%s))"
             params.append([a.lower()+'.pdf' for a in acts])
-        sql+=""" ORDER BY lexical_rank DESC,s.id,k.chunk_no LIMIT 240),
-            normalized AS MATERIALIZED (SELECT candidates.*,to_tsvector('english',content || ' ' || filename) AS stem_vector FROM candidates),
+        projected=SELECT.replace("k.content\n FROM","k.content,m.lexical_rank\n FROM",1)
+        projected=projected.replace("FROM jc_cloud.knowledge_chunks k JOIN","FROM candidates m JOIN jc_cloud.knowledge_chunks k ON k.source_id=m.source_id AND k.chunk_no=m.chunk_no JOIN",1)
+        sql+=""" ORDER BY lexical_rank DESC,k.source_id,k.chunk_no LIMIT 240),
+            projected AS MATERIALIZED ("""+projected+PUBLIC_WHERE+"""),
+            normalized AS MATERIALIZED (SELECT projected.*,to_tsvector('english',content || ' ' || filename) AS stem_vector FROM projected),
             scored AS MATERIALIZED (SELECT normalized.*,(SELECT count(*) FROM unnest(%s::text[]) AS q(term)
               WHERE stem_vector @@ plainto_tsquery('english',q.term) AND numnode(plainto_tsquery('english',q.term))>0) AS coverage FROM normalized)
             SELECT source_id,filename,source_url,source_type,edition_date,catalogue_repealed,chunk_no,source_reference,content

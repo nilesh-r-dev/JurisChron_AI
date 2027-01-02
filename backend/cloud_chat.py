@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from psycopg.rows import dict_row
+from psycopg.errors import QueryCanceled
 from backend.cloud_auth import verified_identity, clean_response
 from backend.cloud_retrieval import verified_session_id
 from backend.cloud_schema import connect_database
@@ -182,11 +183,15 @@ def expire(c,uid=None):
 
 @router.post('/shared/search')
 def shared_search(payload:SharedSearchInput,identity=Depends(verified_identity)):
+    search_state={}
     with db(identity) as c:
         if payload.mode!='judgment' and (len(shared.reference_topics(payload.question))>1 or len(chat_topics(payload.question))>1):
-            sources=public_chat_sources(c,payload.question,payload.mode)
+            sources=public_chat_sources(c,payload.question,payload.mode,diagnostics=search_state)
         else:
-            sources=shared.search(c,payload.question,payload.mode)
+            sources=bounded_public_search(c,payload.question,payload.mode,search_state)
+    if search_state.get('timed_out'):
+        status,answer=search_timeout_answer(payload.question,sources)
+        return clean_response({'status':status,'answer':answer,'sources':sources})
     return clean_response({'status':'retrieved' if sources else 'not_found',
                            'answer':shared.answer(payload.question,sources),'sources':sources})
 
@@ -334,7 +339,30 @@ PRIVATE_KNOWLEDGE_REQUEST=re.compile(
     r"my uploaded (?:files|documents|pdfs?)|(?:from|according to|in) (?:my|the) (?:saved |uploaded )?(?:notes|lessons|knowledge|documents|files|pdfs?)|"
     r"(?:from|according to|in) (?:your )?(?:saved|uploaded) (?:notes|lessons|knowledge|documents|files|pdfs?))\b",re.I)
 
-def public_chat_sources(c,question,mode='all'):
+def bounded_public_search(c,question,mode='all',diagnostics=None):
+    """Isolate slow public retrieval inside a savepoint, preserving the chat transaction."""
+    def run():
+        return shared.search(c,question) if mode=='all' else shared.search(c,question,mode)
+    # Unit-test cursors and offline exporters need no PostgreSQL savepoint.
+    if getattr(c,'connection',None) is None:
+        return run()
+    try:
+        with c.connection.transaction():
+            c.execute("SET LOCAL statement_timeout='4500ms'")
+            found=run()
+            c.execute("SET LOCAL statement_timeout='8s'")
+        return found
+    except QueryCanceled:
+        if diagnostics is not None:diagnostics['timed_out']=True
+        LOG.warning('Public legal retrieval exceeded statement timeout')
+        return []
+
+def search_timeout_answer(question,sources):
+    if sources:
+        return 'retrieved',shared.answer(question,sources)+'\n\nSome source searches took too long; the results may be incomplete.'
+    return 'unavailable','Legal source search took too long. Please retry with a more specific Act, article, section or judgment title.'
+
+def public_chat_sources(c,question,mode='all',*,diagnostics=None):
     """Try each clearly separated legal topic; keep citation evidence in fair order."""
     topics=[]
     for part in chat_topics(question):
@@ -348,7 +376,16 @@ def public_chat_sources(c,question,mode='all'):
             # Never attach evidence from a guessed Act.
             continue
         topics.append(part)
-    groups=[shared.search(c,part) if mode=='all' else shared.search(c,part,mode) for part in topics[:4]]
+    groups=[]
+    cache={}
+    started=time.monotonic()
+    for part in topics[:4]:
+        if time.monotonic()-started>=9:
+            if diagnostics is not None:diagnostics['timed_out']=True
+            break
+        key=(mode,re.sub(r'\s+',' ',part.casefold()).strip())
+        if key not in cache:cache[key]=bounded_public_search(c,part,mode,diagnostics)
+        groups.append(cache[key])
     out=[];seen=set()
     for rank in range(8):
         for group in groups:
@@ -395,6 +432,7 @@ def existing_request(c,uid,sid,payload):
 @router.post('/chat/sessions/{sid}/turns')
 def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Depends(verified_identity)):
     token,uid,_=identity
+    search_state={}
     with db(identity) as c:
         s=session(c,uid,sid)
         existing=existing_request(c,uid,sid,payload)
@@ -441,9 +479,9 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
         private_request=bool(not s['case_id'] and (private_followup or PRIVATE_KNOWLEDGE_REQUEST.search(focus) or PRIVATE_KNOWLEDGE_REQUEST.search(payload.question)))
         ambiguous=bool(not preparation_request and not s['case_id'] and not private_request and len(chat_topics(retrieval_query))==1
                        and shared.exact_ref(retrieval_query) is False and not shared.reference_topics(retrieval_query))
-        public_sources=public_chat_sources(c,retrieval_query) if legal_general and not private_request else []
+        public_sources=public_chat_sources(c,retrieval_query,diagnostics=search_state) if legal_general and not private_request else []
         learned=saved=None
-        if not law_request and not preparation_request and not s['case_id'] and not ambiguous:
+        if not search_state.get('timed_out') and not law_request and not preparation_request and not s['case_id'] and not ambiguous:
             # General legal questions should be explained from approved public
             # sources (or general model knowledge), never silently replaced
             # with a private PDF excerpt. Deliberately taught exact lessons
@@ -471,9 +509,9 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
     # Owner explicitly chose private source-only processing. Selected case
     # questions and past case conversations never go to hosted inference.
     allow_private=False
-    want_hosted=(not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
+    want_hosted=(not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and qwen.configured() and
         qwen.eligible(s['case_id'],case_context,legal_general,sources,allow_private))
-    want_model=(not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
+    want_model=(not search_state.get('timed_out') and not law_request and not preparation_request and not learned and not saved and not private_request and not ambiguous and payload.use_ollama and worker_online() and not s['case_id'] and not case_context
         and (not legal_general or bool(sources)))
     hosted_lease=None
     with db(identity) as c:
@@ -500,6 +538,8 @@ def ask(sid:UUID,payload:ChatInput,background_tasks:BackgroundTasks,identity=Dep
             status,answer=('retrieved' if sources else 'not_found'),law_answer
         elif ambiguous:
             status,answer='not_found','Which Act do you mean? Please include the Act name and section number, for example IPC Section 202 or BNS Section 202.'
+        elif search_state.get('timed_out'):
+            status,answer=search_timeout_answer(retrieval_query,sources)
         elif learned:
             status,answer='retrieved',learned['answer']
         elif saved:
@@ -555,8 +595,7 @@ def complete_hosted(identity,uid,sid,turn,hosted_lease,model_question,sources,re
             with db(identity) as c:
                 active=session(c,uid,sid)
                 if active['case_id']:return []
-                c.execute("SET LOCAL statement_timeout='4s'")
-                return shared.search(c,query,mode)
+                return bounded_public_search(c,query,mode)
         try:
             sources=agent.refine_public(retrieval_query,sources,qwen.choose_research_actions,search_public)
             final_sources=sources

@@ -64,7 +64,7 @@ class ProvisionTests(unittest.TestCase):
         with patch.dict(os.environ,{'JC_AI_PROVIDER':'groq','GROQ_API_KEY':'gsk_fixture'},clear=True), patch.object(chat,'db',side_effect=[fake_db(first),fake_db(reservation)]), patch.object(chat,'public_chat_sources',return_value=[ROWS[0]]) as search, patch.object(chat.qwen,'generate') as generate, patch.object(chat,'retrieve') as private:
             res=fixture.c.post('/api/member/chat/sessions/'+ID+'/turns',json={'question':'explain more','use_ollama':True})
         self.assertEqual(res.status_code,201,res.text)
-        search.assert_called_once_with(first,ARTICLE)
+        search.assert_called_once_with(first,ARTICLE,diagnostics={})
         generate.assert_not_called()
         private.assert_not_called()
         inserted=next(args for query,args in reservation.calls if 'INSERT INTO jc_cloud.turns' in query)

@@ -92,3 +92,19 @@ dependency is the pinned PDFium wheel. Confirm Render build memory and
 CPU, public retrieval, existing owner/session isolation, scanned PDF indexing
 and cold-start behaviour using synthetic data; deploy no secrets and no
 database changes. Roll back if cloud OCR is too resource-intensive.
+
+## Retrieval resilience
+
+- A public search runs in a transaction savepoint with a 4.5-second per-statement
+  timeout. A cancelled statement rolls back the savepoint, not the user's chat.
+- Independent topics are deduplicated per request; later topics are not started
+  once the 9-second retrieval budget has elapsed. Partial results are identified
+  as incomplete; a timeout is never reported as an absent legal rule.
+- Broad fallback searches rank indexed passage keys first and materialize full
+  text and citation metadata only for the top 240 candidates. Existing approval
+  filters apply before ranking and again during projection.
+- The readiness endpoint reports release rag-resilience-v1. No new database
+  grants, data migrations, remote private inference or credentials are required.
+- 224 cloud unit tests passed; the new broad SQL was checked using PostgreSQL
+  EXPLAIN against the existing public index. End-to-end authenticated chat and
+  hosted performance still require verification after deployment.
