@@ -29,22 +29,39 @@ ALIASES=(
     (r'\breceipt\b','received receipt'),
 )
 
+# A list pasted into a chat composer may lose its first bullet, or all
+# line breaks. Only split implicit lists at a new independent instruction.
+TASK_START=r"(?:please\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me|compare|summari[sz]e|list|identify|analy[sz]e|review|prepare|show|give me|calculate)\b"
+
 def explicit_topics(question):
-    """Recognize pasted bullet/number lists, including Markdown escaped bullets.
-    Do not split ordinary hyphens, dates, or clauses within an item.
+    """Recognize explicit and flattened lists of independent questions.
+    Preserve an unmarked first question, dates, ordinary hyphens, and
+    comparisons within one question. Do not split pasted document prose.
     """
     q=str(question or '').strip()
     q=re.sub(r'\\(?=[-*])','',q)
-    # Dash bullets may be flattened onto one line by the chat composer.
-    # Numbered bullets require line boundaries so section numbers stay intact.
-    if not re.match(r'(?:[-*•]\s+|\d{1,2}[.)]\s+)',q):return []
-    parts=re.split(r'(?:^|\s+)[-*•]\s+|(?:^|\n)\s*\d{1,2}[.)]\s+',q)
+    if re.match(r'(?:[-*•]\s+|\d{1,2}[.)]\s+)',q):
+        # Explicit list markers at line boundaries or flattened dash bullets.
+        parts=re.split(r'(?:^|\s+)[-*•]\s+|(?:^|\n)\s*\d{1,2}[.)]\s+',q)
+    elif re.match(TASK_START,q,re.I):
+        # Detect an unmarked first question and subsequent task markers.
+        # A hyphen within a phrase or a statute comparison is not a boundary.
+        boundary=(r'(?:\s+[-*•]\s+|\n+\s*|;\s*|(?<=[?.!])\s+)'
+                  r'(?='+TASK_START+r')')
+        parts=re.split(boundary,q,flags=re.I)
+    else:return []
     parts=[p.strip() for p in parts if p.strip()]
     return parts if len(parts)>1 else []
 
 def split_topics(question):
     explicit=explicit_topics(question)
-    if explicit:return explicit[:MAX_TOPICS]
+    if explicit:
+        # Maintain the existing public-retrieval decomposition of conjoined
+        # questions in unmarked prose. Mixed task planning keeps each listed
+        # item intact (e.g. weaknesses AND missing evidence).
+        if not re.search(r'(?:^|\s)[-*•]\s+|(?:^|\n)\s*\d{1,2}[.)]\s+',question):
+            explicit=[item.strip() for part in explicit for item in re.split(r'\s+and\s+(?='+TASK_START+r')',part,flags=re.I) if item.strip()]
+        return explicit[:MAX_TOPICS]
     parts=re.split(r'(?<=\?)\s+|(?:\n+\s*|;\s*|\s+and\s+)(?=(?:[-*]\s+|\d+[.)]\s+)?(?:what|which|who|why|when|where|how|explain|define|describe|tell me|compare|summari[sz]e)\b)',question,flags=re.I)
     return list(dict.fromkeys(p.strip() for p in parts if p.strip()))[:MAX_TOPICS] or [question]
 
