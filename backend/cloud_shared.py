@@ -804,7 +804,7 @@ def verified_comparison(question,sources):
     verified={}
     for act,number in refs:
         for index,body in provision_sources((act,number),sources):
-            if re.search(r'punishment for murder',body,re.I) and re.search(r'death or',body,re.I) and re.search(r'imprisonment for life',body,re.I) and re.search(r'liable to fine',body,re.I):
+            if re.search(r'punishment for murder',body,re.I) and re.search(r'death\s*,?\s+or',body,re.I) and re.search(r'imprisonment for life',body,re.I) and re.search(r'liable to fine',body,re.I):
                 verified[act]=(index,body)
                 break
     if set(verified)!={'IPC','BNS'}:return ''

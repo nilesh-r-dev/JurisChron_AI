@@ -11,7 +11,7 @@ Q=r'\- Explain Article 21 in simple language. - Compare IPC Section 302 and the 
 def public(act,n,text):
     return {'source_kind':'public_law','source_url':'https://indiacode.gov.in/example','source_id':act,'chunk_no':1,'filename':act,'source_reference':('Article' if act=='Constitution of India' else 'Section')+' '+n+' · India Code','content':text}
 ARTICLE=public('Constitution of India','21','21. Protection of life and personal liberty.—No person shall be deprived of his life or personal liberty except according to procedure established by law.')
-IPC=public('Indian Penal Code','302','302. Punishment for murder.—Whoever commits murder shall be punished with death or imprisonment for life, and shall also be liable to fine.')
+IPC=public('Indian Penal Code','302','302. Punishment for murder.—Whoever commits murder shall be punished with death, or \n1[imprisonment for life], and shall also be liable to fine.')
 BNS=public('Bharatiya Nyaya Sanhita','103','103. Punishment for murder.—(1) Whoever commits murder shall be punished with death or imprisonment for life, and shall also be liable to fine.')
 MV=public('Motor Vehicles Act','119','119. Duty to obey traffic signs.')
 PRIVATE={'source_kind':'private_case','document_id':ID,'chunk_no':0,'filename':'fixture.docx','content':'Synthetic private claim.'}
