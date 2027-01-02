@@ -56,7 +56,7 @@ def primary_date(line):
     return found[0][2] if len(found)==1 and cs.clean(line[:found[0][0]]).lower() in ('','date:','dated:','dated') and not cs.clean(line[found[0][1]:]).strip(':') else None
 
 def source_lines(text):
-    return [cs.clean(x) for x in str(text or '').splitlines() if cs.clean(x) and not FURNITURE.fullmatch(cs.clean(x))]
+    return [cs.clean(x) for x in cs.record_text(text).splitlines() if cs.clean(x) and not FURNITURE.fullmatch(cs.clean(x))]
 
 def compact_statements(lines):
     """Retain complete statements across PDF wrapping, not headers/tables."""

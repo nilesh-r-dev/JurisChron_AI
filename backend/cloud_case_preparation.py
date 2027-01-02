@@ -191,7 +191,7 @@ def _facts(rows):
         else:
             for i,r in group:
                 for p in cs.sentences(r.get('content','')):
-                    if not META.search(p) and len(p)<=800:regular.append((p,(i,)))
+                    if not META.search(p) and cs.factual_statement(p) and len(p)<=800:regular.append((p,(i,)))
     # If primary case records are present, a judgment might be an uploaded
     # precedent, not the same case. Never blend its parties into those records.
     if regular:return regular,'primary',len(judicial)+bool(references),[]
@@ -391,7 +391,7 @@ def analyze(question,rows,inventory,history=()):
         if not t:return False
         lines.append('- '+t);used.add(f[0]);return True
     # A subject line is not a statement of the underlying dispute.
-    opening=next((f for f in facts if re.search(r'\b(?:the dispute concerns|case concerns|seeks monetary relief)\b',f[0],re.I)),None)
+    opening=next((f for f in facts if re.search(r'\b(?:central dispute|the dispute concerns|case concerns|seeks monetary relief)\b',f[0],re.I)),None)
     if not opening:opening=next((f for f in facts if cs.opening_statement(f[0]) and not re.match(r'^(?:subject|reference|message from)\s*:',f[0],re.I)),None)
     if opening:
         lines.append('**Central issue**')
@@ -426,6 +426,25 @@ def analyze(question,rows,inventory,history=()):
         for f in sorted(issues,key=lambda f:(not bool(cs.DISPUTE.search(f[0])),len(f[0])))[:3]:add_statement(f)
     elif any(GAP_RE.search(p) for p,_ in facts):lines.append('The disputed points above are priorities for evidence review; the excerpts do not establish that either account is true.')
     else:lines.append('No explicit missing-record or conflicting-account statement was identified. The record may still be incomplete.')
+    if domain=='contract' and scope=='primary':
+        recon=cs.financial_reconciliation(rows)
+        if recon:
+            remapped=[]
+            for statement in recon:
+                refs=[int(n) for n in re.findall(r'\[S(\d+)\]',statement)]
+                citation=cites.cite(refs)
+                if citation:remapped.append(re.sub(r'(?:\s*\[S\d+\])+\s*$', '', statement)+' '+citation)
+            if remapped:
+                lines.append('**Financial discrepancy to investigate**')
+                lines.extend('- '+p for p in remapped)
+                lines.append('Compare the invoices, bank statements, and the itemized basis for additional service or replacement charges. Verify the difference before asserting an unpaid amount.')
+        missing=[f for f in facts if re.search(r'\b(?:not (?:included|attached|provided|available|reconciled)|does not (?:provide|contain|include)|no (?:independent|complete|signed|written))\b',f[0],re.I) and re.search(r'\b(?:report|statement|ledger|invoice|record|evidence|document|reconcil\w*)\b',f[0],re.I)]
+        if missing:
+            lines.append('**Specific gaps identified in the records**')
+            for f in sorted(missing,key=lambda f: (-bool(re.search(r'\b(?:reconcil\w*|bank|technical|inspection)\b',f[0],re.I)),len(f[0])))[:4]:
+                if f[0] not in used:
+                    t=cites.statement(f)
+                    if t:lines.append('- '+t);used.add(f[0])
     if domain=='property':
         if words_match(r'\b(?:son of|daughter of|parentage|biological link|DNA test)\b',' '.join(p for p,_ in facts)):
             lines.append('- **Family relationship is an issue to investigate.** Compare contemporaneous identity/family documents and any earlier admissions with the opposing account; do not assume a DNA test is legally required or sufficient.')

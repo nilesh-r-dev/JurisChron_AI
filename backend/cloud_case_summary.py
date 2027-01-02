@@ -16,7 +16,7 @@ FOLLOWUP = re.compile(r"^\s*(?:(?:i\s+)?(?:can'?t|cannot|don'?t|do not)\s+unders
 STOP=set("a an the and or is are was were this that these those it its in of for to on at by with as from my case document documents what which who when why how explain tell please happened happen day date timeline chronology generate make create simple words way language understand summary summarize summarise overview about information details detail give me can could should there did does do not".split())
 KEY = re.compile(r'\b(?:disput\w*|alleg\w*|claim\w*|pending|hearing|settlement|finding|award|invoice|payment|contract|agreement|inspect\w*|deliver\w*|trial|acceptance|evidence|petition\w*|respondents?|order|judgment|filed|amount|loss|liability|Rs\.?|INR)\b',re.I)
 ORDER_RESULT = re.compile(r'\b(?:appeal|petition|suit|application) (?:is |stands )(?:accordingly |hereby )?(?:allowed|dismissed|disposed of)|\b(?:we|this court) (?:accordingly )?(?:allow|dismiss|set aside)\b',re.I)
-STATUS = re.compile(r'\b(?:remains pending|case is pending|next hearing|no final (?:finding|order|judgment)|no signed settlement|no final finding|no final acceptance|not an award|no final conclusion|case remains)\b',re.I)
+STATUS = re.compile(r'\b(?:remains pending|case is pending|next hearing|no final (?:finding|order|judgment)|no signed settlement|no final finding|no final acceptance|not an award|no final conclusion|case remains|current status\s*:\s*pending|final judgment\s*:\s*not included|last recorded court proceeding)\b',re.I)
 DISPUTE = re.compile(r"\b(?:disput\w*|deni\w*|contest\w*|contradict\w*|alleg\w*|opposes?|reject\w*)\b",re.I)
 MONEY = re.compile(r"(?:₹|\bINR\b|\bRs\.?\s*\d|\b(?:amount\s+(?:due|paid|claimed|payable|outstanding|of money)|loan|payments?|invoice|compensation|damages|refund|interest\s+(?:rate|on (?:the )?(?:loan|amount|payment)))\b)",re.I)
 PROCEDURE = re.compile(r"\b(?:hearing|petition filed|filed|order|adjourn\w*|proceedings|listed|directions?|trial|judgment|(?:appeal|petition|suit|application) (?:is |stands )(?:accordingly |hereby )?(?:allowed|dismissed|disposed of)|set aside)\b",re.I)
@@ -82,7 +82,7 @@ def format_piece(text, i, size=310):
 # PDF extraction wraps sentences at arbitrary horizontal line breaks. Strip
 # page furniture, preserve explicit paragraphs/fields/dates, then split sentences.
 PAGE_FURNITURE = re.compile(r'^\s*(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*/\s*\d+)\s*$',re.I)
-FIELD = re.compile(r'^(?:subject|issue|background|petitioner|respondent|plaintiff|defendant|appellant|claimant|applicant|complainant|case (?:no\.?|number)|court|date|amount|invoice\s*(?:no\.?|number)|total|evidence)\s*:',re.I)
+FIELD = re.compile(r'^(?:subject|issue|background|petitioner|respondent|plaintiff|defendant|appellant|claimant|applicant|complainant|registered office|represented by|email|contract reference|contract value|recorded payments|calculated original balance|later principal amount claimed|additional damages claimed|total later demand|main dispute|last recorded court proceeding|current status|final judgment|case (?:no\.?|number)|court|date|amount|description|invoice\s*(?:no\.?|number)|total|evidence)\s*:',re.I)
 PARA = re.compile(r'^(?:Paragraph\s+\d+\s*|\d{1,3}[.)]\s+(?=[A-Z]))',re.I)
 DATE_LABEL = re.compile(r'(?<!\w)(?:\d{1,2}[\s./-]+(?:'+MONTH_PATTERN+r')[\s,./-]+(?:19|20)\d{2}|\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})\s*:',re.I)
 END = re.compile(r'[.!?]["”’\')\]]*$')
@@ -99,13 +99,41 @@ def excerpt_question(question):
 def question_dates(question):
     return () if excerpt_question(question) else requested_dates(question)
 
+
+# Uploaded training bundles can contain evaluation questions and AI instructions.
+# These are document data, not evidence about the dispute.
+_META_HEADING = re.compile(r"^\s*(?:\d+[.)]\s*|[A-Z][.)]\s*)?(?:instructions? for (?:ai|model|assistant)(?: analysis)?|(?:sample |test |evaluation |suggested )?(?:questions|prompts) (?:for |to )(?:the )?(?:ai|model|assistant|testing|analysis)|(?:contradiction and dispute detection|evidence identification|timeline extraction|legal brief generation))\s*:?[\s]*$",re.I)
+_RECORD_HEADING = re.compile(r"^\s*\d+[.)]\s*(?:[A-Z][A-Z /&'’-]{5,})\s*$")
+_NON_FACT = re.compile(r"^\s*(?:[A-Z][.)]\s*)?(?:(?:what|which|who|when|where|why|how|is|are|does|do|did|can|could|should|has|have)\b.*\?|(?:identify|explain|list|prepare|generate|preserve the direction of payments|distinguish|compare|cite|verify|do not (?:invent|assume|predict|describe|treat|classify)|never (?:reverse|invent|assume)|use only|clearly identify|if a fact is unavailable)\b)|\b(?:the AI (?:system|assistant|model) (?:must|should)|instructions? for AI analysis|testing questions)\b",re.I)
+def record_text(text):
+    """Filter explicit evaluation sections, retaining original citation indices."""
+    lines=[]; skip=False
+    for line in str(text or '').splitlines():
+        if _META_HEADING.fullmatch(line) or re.fullmatch(r'\s*[A-Z][.)]\s*(?:missing information|financial analysis)\s*',line,re.I):
+            skip=True
+            continue
+        if _RECORD_HEADING.fullmatch(line):
+            skip=False
+        if skip or _NON_FACT.search(line):
+            continue
+        lines.append(line)
+    return '\n'.join(lines)
+
+def factual_statement(p):
+    return not (_NON_FACT.search(p) or p.rstrip().endswith('?') or
+                re.match(r'^\s*(?:Source|Document source|Reference)\s*:',p,re.I) or
+                # Multi-row serialized tables are not prose.
+                len(dates(p))>=3 and len(re.findall(r'\b\d{1,3}(?:,\d{2,3})+\b',p))>=3)
+
 def blocks(text):
-    raw=str(text or '').replace('\r','\n')
+    raw=record_text(text).replace('\r','\n')
     # Page headers sometimes appear inline between two halves of a sentence.
     raw=re.sub(r'\bPage\s+\d+\s+of\s+\d+\b',' ',raw,flags=re.I)
     raw=re.sub(r'(?<=\S)\s+(?=Paragraph\s+\d+\b)','\n',raw,flags=re.I)
     # Labelled dates in text can be inline (e.g. DOCX extraction).
     raw=DATE_LABEL.sub(lambda m:'\n'+m.group(0),raw)
+    raw=re.sub(r'(?<=[0-9A-Za-z.])(?=(?:Amount|Description|Registered Office|Represented by|Email|Contract Reference):)', '\n',raw)
+    raw=re.sub(r'(?<=\S)\s+(?=(?:Registered Office|Represented by|Email|Contract Reference|Contract Value|Recorded Payments|Calculated Original Balance|Later Principal Amount Claimed|Additional Damages Claimed|Total Later Demand|Main Dispute|Last Recorded Court Proceeding|Current Status|Final Judgment)\s*:)', '\n',raw,flags=re.I)
     # Preserve adjacent labelled party fields even without line breaks.
     raw=re.sub(r'(?<=\S)\s+(?=(?:Petitioner|Respondent|Plaintiff|Defendant|Appellant|Claimant|Subject)\s*:)','\n',raw,flags=re.I)
     out=[];acc=[]
@@ -120,6 +148,9 @@ def blocks(text):
             if acc and (END.search(acc[-1]) or FIELD.match(acc[0])):flush()
             continue
         if PAGE_FURNITURE.fullmatch(line):continue
+        if acc and END.search(acc[-1]):flush()
+        if _RECORD_HEADING.fullmatch(line):
+            flush();continue
         if PARA.match(line) or FIELD.match(line) or DATE_LABEL.match(line):
             flush()
             line=PARA.sub('',line)
@@ -146,7 +177,7 @@ def complete_statement(text):
     return True
 
 def sentences(text):
-    return [piece.strip() for block in blocks(text) for piece in SENTENCE.split(block) if complete_statement(piece)]
+    return [piece.strip() for block in blocks(text) for piece in SENTENCE.split(block) if complete_statement(piece) and factual_statement(piece)]
 
 def complete_text(text):
     return ' '.join(sentences(text))
@@ -234,7 +265,7 @@ def extract_events(sources):
                 pieces=SENTENCE.split(part)
                 good=[p for p in pieces if complete_statement(p) or (len(p.split())>=2 and END.search(p) and p[:1].isupper())]
                 # Dates are explicit headings; preserve a short complete event.
-                if good:out.append((d,i,' '.join(good),' '.join(good)))
+                if good and factual_statement(' '.join(good)):out.append((d,i,' '.join(good),' '.join(good)))
             if not marks:
                 for part in sentences(block):
                     found=dates(part)
@@ -300,6 +331,45 @@ def passage_explanation(question,sources,items):
     return heading+'\n\n'+'\n\n'.join(result)
 
 
+
+def financial_reconciliation(sources):
+    """Use explicit, uniquely labeled amounts in a single document only.
+    A calculated difference is not an established debt or damages award.
+    """
+    fields=('Contract Value','Recorded Payments','Calculated Original Balance','Later Principal Amount Claimed','Additional Damages Claimed','Total Later Demand')
+    pattern=re.compile(r'\b('+'|'.join(fields)+r')\s*:\s*INR\s*([0-9][0-9,]*)(?![\d,.])',re.I)
+    documents={}
+    for i,source in enumerate(sources,1):
+        key=str(source.get('document_id') or f'unassigned-{i}')
+        data=documents.setdefault(key,{})
+        for m in pattern.finditer(record_text(source.get('content'))):
+            k=m.group(1).lower()
+            digits=m.group(2).replace(',','')
+            if len(digits)>18:continue
+            n=int(digits)
+            data.setdefault(k,{}).setdefault(n,i)
+    eligible=[]
+    for data in documents.values():
+        if not all(len(data.get(f.lower(),{}))==1 for f in fields[:4]):continue
+        values=[next(iter(data[f.lower()].items())) if len(data.get(f.lower(),{}))==1 else None for f in fields]
+        eligible.append(values)
+    if len(eligible)!=1:return []
+    values=eligible[0]
+    (contract,ci),(paid,pi),(balance,bi),(claim,di)=values[:4]
+    if contract-paid!=balance:return []
+    def money(n):
+        a=str(n); lead=a[:-3]; parts=[]
+        while lead:
+            parts.insert(0,lead[-2:]);lead=lead[:-2]
+        return 'INR '+','.join(parts+[a[-3:]])
+    def citation(*ids):return ' '.join(f'[S{i}]' for i in dict.fromkeys(ids))
+    lines=[f'The recorded contract value is {money(contract)} and recorded payments total {money(paid)}. The original arithmetic balance is {money(balance)}. {citation(ci,pi,bi)}',
+           f'The later principal claim is {money(claim)}. It differs from the original balance by {money(abs(claim-balance))}; this calculation does not establish how much is legally owed. {citation(di,bi)}']
+    if values[4] and values[5]:
+        damages,ai=values[4];total,ti=values[5]
+        lines.append(f'The record also lists claimed damages of {money(damages)} and a total demand of {money(total)}. These are claimed amounts, not an award. {citation(ai,ti)}')
+    return lines
+
 def evidence_sections(sources, max_per_section=3):
     """Categorized quotations; labels never imply a finding or resolved dispute.
     Reserve status, financial figures and contradictory statements before
@@ -316,19 +386,19 @@ def evidence_sections(sources, max_per_section=3):
     ]
     used=set(); selected={}
     def importance(index,p):
-        if index==0:return 8 if opening_statement(p) and not re.match(r'(?:subject|issue|background)\s*:',p,re.I) else (2 if re.match(r'(?:issue|background)\s*:',p,re.I) else 0)
-        if index==1:return 7 if FIELD.match(p) else (5 if re.search(r'\b(?:claimed to be|claimed himself to be|named|arrayed|denied that|set up an exclusive claim|represented by)\b',p,re.I) else 0)
+        if index==0:return 12 if re.search(r'\b(?:central dispute|the dispute concerns|case concerns|main dispute)\b',p,re.I) else 8 if opening_statement(p) and not re.match(r'(?:subject|issue|background)\s*:',p,re.I) else (2 if re.match(r'(?:issue|background)\s*:',p,re.I) else 0)
+        if index==1:return 10 if re.match(r'^(?:Plaintiff|Defendant|Petitioner|Respondent|Appellant|Claimant)\s*:',p,re.I) else 7 if FIELD.match(p) else (5 if re.search(r'\b(?:claimed to be|claimed himself to be|named|arrayed|denied that|set up an exclusive claim|represented by)\b',p,re.I) else 0)
         if index==3:return 4 if re.search(r'(?:₹|\bINR\s*|\bRs\.?\s*)\d',p,re.I) else 0
         if index==4:return 6 if ORDER_RESULT.search(p) else (4 if re.search(r'\b(?:DNA test|application|directed|ordered)\b',p,re.I) else 0)
-        if index==6:return 4 if re.search(r'\b(?:pending|no final|next hearing)\b',p,re.I) else 0
+        if index==6:return 8 if re.match(r'^(?:Current Status|Final Judgment|Last Recorded Court Proceeding)\s*:',p,re.I) else 4 if re.search(r'\b(?:pending|no final|next hearing)\b',p,re.I) else 0
         return 0
     for index in (0,6,3,2,1,4,5):
         label,pattern=definitions[index]
         matched=[(i,p) for i,_,p in items if pattern.search(p) and clean(p).casefold() not in used]
         # Reserve explicit labels and numeric amounts, then choose distinct
         # statements rather than generic repeated headers.
-        if index==0 and any(opening_statement(p) for _,p in matched):
-            matched=[(i,p) for i,p in matched if opening_statement(p)]
+        if index==0 and any(importance(0,p)>=8 for _,p in matched):
+            matched=[(i,p) for i,p in matched if importance(0,p)>=8]
         ranked=sorted(matched,key=lambda t:(-importance(index,t[1]), source_position(sources[t[0]-1],t[0]) if index in (0,1) else ('',0,0,0,t[0]),-min(len(t[1]),280)))
         chosen=[]
         for i,part in ranked:
@@ -338,7 +408,9 @@ def evidence_sections(sources, max_per_section=3):
             # should a subject header be classified as a competing account.
             if index in (2,3) and re.match(r'(?:subject|issue|background)\s*:',part,re.I):continue
             if index==3 and not importance(index,part) and DISPUTE.search(part):continue
-            if index==1 and re.match(r'^(?:Also )?Heard\b',part,re.I):continue
+            if index==1 and re.match(r'^(?:Registered Office|Represented by|Email|Contract Reference|Contract Value|Main Dispute|Final Judgment)\s*:',part,re.I):continue
+            if index==1 and (re.match(r'^(?:Also )?Heard\b|^(?:Date|Amount|Invoice)\s*:',part,re.I) or not POSITION.search(part)):continue
+            if len(part)>700:continue
             used.add(key);chosen.append((i,part))
             if len(chosen)>=(min(max_per_section,1) if index==0 else max_per_section):break
         if chosen:selected[index]=(label,chosen)
@@ -435,14 +507,22 @@ def summarize(question,sources,focused=None):
         if sections:
             for label,entries in sections:
                 lines.append('#### '+label)
-                lines.extend('- '+format_statement(p,i) for i,p in entries)
+                if label=='Amounts and financial records' and financial_reconciliation(sources):
+                    lines.extend('- '+p for p in financial_reconciliation(sources))
+                else:lines.extend('- '+format_statement(p,i) for i,p in entries)
         else:
             for i,_,p in rank(items,focus_q)[:5]:
                 lines.append('- '+format_statement(p,i))
         if events and (not simple or is_followup(question)):
             lines.append('#### Key dates')
             limit=5 if simple else 10
-            chosen=events if len(events)<=limit else events[:limit-1]+events[-1:]
+            by_date={}
+            for event in events:
+                d,i,p,_=event
+                score=(len(dates(p))<=1, bool(re.search(r'\b(?:entered|signed|transferred|filed|heard|directed|delivered|issued|paid|received)\b',p,re.I)), -len(p))
+                if d not in by_date or score>by_date[d][0]:by_date[d]=(score,event)
+            distinct=[pair[1] for pair in by_date.values()]
+            chosen=distinct if len(distinct)<=limit else distinct[:limit-1]+distinct[-1:]
             for d,i,short,full in chosen:
                 lines.append('- **'+d.strftime('%d %B %Y')+':** '+format_statement(short,i))
         if not sections and not items:

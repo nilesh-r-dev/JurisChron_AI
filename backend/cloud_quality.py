@@ -75,25 +75,29 @@ class PreparedCase:
         self.data=[]
         self._statements={}
         self._clean={}
+        self._body={}
         self._bm25=None
         for i,r in enumerate(stitch_overlapping_rows(list(unique_rows(rows))[:MAX_ROWS])):
-            body=r['content']
+            body=cs.record_text(r['content'])
+            if not body.strip():continue
+            i=len(self.data)
+            self._body[i]=body
             self.data.append((i,r,tokens(body),tokens(r.get('filename')),set(cs.requested_dates(body))))
 
     def bm25(self):
         if self._bm25 is None:
-            self._bm25=hybrid.CandidateBM25([str(r.get("filename") or "")+" "+r["content"] for _,r,_,_,_ in self.data])
+            self._bm25=hybrid.CandidateBM25([str(r.get("filename") or "")+" "+self._body[i] for i,r,_,_,_ in self.data])
         return self._bm25
 
     def statements(self,i,r):
         if i not in self._statements:
-            statements=cs.sentences(r['content'])
+            statements=cs.sentences(self._body[i])
             self._statements[i]=(statements,[tokens(p) for p in statements])
         return self._statements[i]
 
     def normalized(self,i,r):
         if i not in self._clean:
-            self._clean[i]=cs.clean(r['content']).casefold()
+            self._clean[i]=cs.clean(self._body[i]).casefold()
         return self._clean[i]
 
 
@@ -135,8 +139,8 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES, *, prep
             score+=20*sum(1 for p in statements if cs.clean(p).casefold() in quoted_text)
         if broad:
             if any(cs.opening_statement(p) for p in statements):score+=12
-            score+=min(8,len(cs.KEY.findall(r['content'])))+min(5,len(ds))
-            if cs.STATUS.search(r['content']):score+=7
+            score+=min(8,len(cs.KEY.findall(prepared._body[i])))+min(5,len(ds))
+            if cs.STATUS.search(prepared._body[i]):score+=7
             if cs.parties([r]):score+=7
         ranked.append((score,i,r,words,ds))
     ranked.sort(key=lambda x:(-x[0],x[1]))
@@ -175,7 +179,7 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES, *, prep
             add(min(dated,key=lambda x:min(x[4])))
             add(max(dated,key=lambda x:max(x[4])))
         for pat in (cs.STATUS,cs.DISPUTE,cs.MONEY,cs.PROCEDURE,cs.POSITION):
-            match=next((x for x in ranked if pat.search(x[2]['content'])),None)
+            match=next((x for x in ranked if pat.search(prepared._body[x[1]])),None)
             if match:add(match)
         for x in ranked:
             if docs[str(x[2].get('document_id'))]==0:add(x)
