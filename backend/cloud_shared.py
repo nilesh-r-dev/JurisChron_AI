@@ -3,7 +3,7 @@ The existing verified-session transaction is supplied by callers. No new grants.
 """
 import re
 from urllib.parse import urlsplit
-from backend import cloud_catalog as catalog
+from backend import cloud_catalog as catalog, cloud_hybrid as hybrid
 from backend.cloud_case_summary import is_followup, safe_md, trim, sentences, complete_text
 
 STOP=set('a an the it its i me my about what which why how when where who tell give explain simple language please is are was were be been being of in on by to from for with that this these those and or can could would should do does did find search law legal judgment judgments case cases statute statutory section article above previous again more'.split())
@@ -385,7 +385,7 @@ def named_judgment_rows(c,terms):
     c.execute(sql,(' '.join(terms),))
     return [dict(r) for r in c.fetchall()]
 
-def search(c,question,mode='all'):
+def search(c,question,mode='all',*,_expanded=False):
     """Return source dictionaries with public source identity, not document IDs."""
     ref=exact_ref(question) if mode!='judgment' else None
     if ref is False:return []
@@ -526,25 +526,15 @@ def search(c,question,mode='all'):
         params.extend([terms,threshold])
         c.execute(sql,tuple(params))
         rows=c.fetchall()
-    # Re-rank the broad lexical candidate set using proximity/coverage,
-    # then diversify documents. Exact statutory identities keep their order.
+    # On a missing broad topic, allow one curated equivalent formulation.
+    # Exact or named references never broaden; the same SQL permission and
+    # source-type filters apply to the retry.
+    if not rows and not _expanded and ref is None and not mapped and not overview and not act_names(question) and not re.search(r'\d',question) and not NAMED_JUDGMENT.search(question):
+        alternative=hybrid.equivalent_query(question)
+        if alternative:
+            return search(c,alternative,mode,_expanded=True)
     if not ref and not mapped and not overview and terms:
-        q=set(terms)
-        def relevance(r):
-            content=r['content']
-            # words() intentionally caps query terms at 12; use unbounded
-            # tokenization for passage scoring, not its query parser.
-            tok=set(re.findall(r'[^\W_]+',content.casefold()))
-            title=set(re.findall(r'[^\W_]+',r['filename'].casefold()))
-            local=max((len(q & set(re.findall(r'[^\W_]+',p.casefold()))) for p in sentences(content)),default=0)
-            return 3*len(q & tok)+2*local+2*len(q & title)
-        remaining=[(i,r,relevance(r)) for i,r in enumerate(rows) if official(r['source_url']) and (is_structured(r) or not page_is_index(r['content']))]
-        counts={};ranked=[]
-        while remaining and len(ranked)<8:
-            best=max(remaining,key=lambda x:(x[2]-1.5*counts.get(x[1]['source_id'],0),-x[0]))
-            remaining.remove(best);r=best[1];ranked.append(r)
-            counts[r['source_id']]=counts.get(r['source_id'],0)+1
-        rows=ranked
+        rows=hybrid.rank_public([r for r in rows if official(r.get('source_url')) and (is_structured(r) or not page_is_index(r['content']))],question,terms)
     out=[]
     for row in rows:
         r=dict(row)

@@ -3,6 +3,7 @@ import io
 import json
 import re
 import sys
+import time
 import zipfile
 from xml.etree import ElementTree as ET
 from pathlib import Path
@@ -14,6 +15,7 @@ MAX_FILE=10*1024*1024
 MAX_TEXT=160000
 MAX_CHUNKS=160
 MAX_PAGES=120
+MAX_PDF_OCR_PAGES=3
 MAX_XML=8*1024*1024
 SIZE=1500
 OVERLAP=120
@@ -82,12 +84,51 @@ def image_text(data,media):
     # invent missing characters; leave the original file available for review.
     return text,confidence<65 or reduced
 
+def pdf_pages(data,pdf):
+    """OCR blank-text PDF pages only, with bounded pixel/page budgets.
+
+    PDFium is local. Render one raster at a time and close native handles.
+    Unprocessed, failed, or low-confidence pages are explicitly partial.
+    """
+    raster=None;attempts=0
+    try:
+        for i in range(min(len(pdf.pages),MAX_PAGES)):
+            text=pdf.pages[i].extract_text() or ''
+            if any(ch.isalnum() for ch in text):
+                yield i+1,text,False
+                continue
+            recognized='';uncertain=True
+            if attempts<MAX_PDF_OCR_PAGES and time.process_time()<7:
+                attempts+=1
+                try:
+                    import pypdfium2 as pdfium
+                    if raster is None:raster=pdfium.PdfDocument(data)
+                    page=raster[i]
+                    try:
+                        width,height=page.get_size()
+                        if width<=0 or height<=0:raise ValueError()
+                        scale=min(2.5,1800/width,2200/height)
+                        bitmap=page.render(scale=scale)
+                        try:
+                            image=bitmap.to_pil().convert('L')
+                            buffer=io.BytesIO();image.save(buffer,'PNG')
+                        finally:bitmap.close()
+                    finally:page.close()
+                    recognized,uncertain=image_text(buffer.getvalue(),'image/png')
+                    uncertain=uncertain or not bool(recognized.strip())
+                except Exception:
+                    # No partially invented text on unsupported/corrupt pages.
+                    recognized='';uncertain=True
+            yield i+1,recognized,uncertain
+    finally:
+        if raster is not None:raster.close()
+
 def extract(data,media):
     if not data or len(data)>MAX_FILE:raise ValueError()
     partial=False
     if media in IMAGE_MEDIA:
         text,partial=image_text(data,media)
-        pages=((None,text),)
+        pages=((None,text,False),)
     elif media=='application/pdf':
         import logging
         logging.disable(logging.CRITICAL)
@@ -96,16 +137,17 @@ def extract(data,media):
         if pdf.is_encrypted:raise ValueError()
         n=len(pdf.pages)
         partial=n>MAX_PAGES
-        pages=((i+1,pdf.pages[i].extract_text() or '') for i in range(min(n,MAX_PAGES)))
+        pages=pdf_pages(data,pdf)
     elif media=='application/vnd.openxmlformats-officedocument.wordprocessingml.document':
-        pages=((None,parse_docx(data)),)
+        pages=((None,parse_docx(data),False),)
     elif media=='text/plain':
-        pages=((None,data.decode('utf-8-sig')),)
+        pages=((None,data.decode('utf-8-sig'),False),)
     else:raise ValueError()
     result=[]
     remaining=MAX_TEXT
     has_blank_page=False
-    for page,text in pages:
+    for page,text,uncertain in pages:
+        partial=partial or uncertain
         text=clean(text)
         if not text:
             if page is not None:has_blank_page=True

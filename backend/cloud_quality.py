@@ -2,7 +2,7 @@
 import math
 import re
 from collections import Counter
-from backend import cloud_case_summary as cs
+from backend import cloud_case_summary as cs, cloud_hybrid as hybrid
 
 MAX_ROWS = 1600
 MAX_SOURCES = 16
@@ -75,9 +75,15 @@ class PreparedCase:
         self.data=[]
         self._statements={}
         self._clean={}
+        self._bm25=None
         for i,r in enumerate(stitch_overlapping_rows(list(unique_rows(rows))[:MAX_ROWS])):
             body=r['content']
             self.data.append((i,r,tokens(body),tokens(r.get('filename')),set(cs.requested_dates(body))))
+
+    def bm25(self):
+        if self._bm25 is None:
+            self._bm25=hybrid.CandidateBM25([str(r.get("filename") or "")+" "+r["content"] for _,r,_,_,_ in self.data])
+        return self._bm25
 
     def statements(self,i,r):
         if i not in self._statements:
@@ -106,6 +112,9 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES, *, prep
     expanded=concepts(terms)
     df=Counter(w for _,_,words,names,_ in data for w in terms & (words|names))
     weight={w:1+math.log((1+len(data))/(1+df[w])) for w in terms}
+    # Compute candidate BM25 on the already authorized, request-local case.
+    # Exact dates, person queries and eligibility remain unchanged.
+    bm=prepared.bm25() if not broad and not wanted else None
     ranked=[]
     for i,r,words,names,ds in data:
         hit=terms & words
@@ -121,6 +130,7 @@ def select_sources(rows, question='', overview=False, limit=MAX_SOURCES, *, prep
         local=max((len(terms & words) for words in statement_tokens),default=len(hit))
         score=sum(weight[w] for w in hit)+1.5*sum(weight[w] for w in title_hit)
         score+=3*local+0.45*min(5,len(words & expanded))+30*len(exact_dates)
+        if bm is not None:score+=min(3,bm.score(i,terms))
         if quoted:
             score+=20*sum(1 for p in statements if cs.clean(p).casefold() in quoted_text)
         if broad:
